@@ -6,6 +6,8 @@ export interface JwtPayload {
   role: Role;
   profileId?: string;
   name?: string;
+  sid?: string;
+  tokenType?: 'access' | 'refresh';
   iat?: number;
   exp?: number;
 }

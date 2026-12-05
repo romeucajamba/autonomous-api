@@ -67,8 +67,76 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Cache-Aside helper: devolve valor em cache ou executa loader e persiste no Redis com TTL
+   */
+  async getOrSet<T>(
+    key: string,
+    loader: () => Promise<T>,
+    ttlSeconds: number = env.CACHE_DEFAULT_TTL,
+  ): Promise<T> {
+    try {
+      const cached = await this.get<T>(key);
+      if (cached !== null) {
+        return cached;
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[CACHE_READ_FALLBACK] Falha ao ler cache "${key}", recorrendo à origem: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const freshValue = await loader();
+
+    try {
+      await this.set(key, freshValue, ttlSeconds);
+    } catch (error) {
+      this.logger.warn(
+        `[CACHE_WRITE_WARN] Falha ao gravar cache "${key}": ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return freshValue;
+  }
+
   async del(key: string): Promise<number> {
     return this.client.del(key);
+  }
+
+  /**
+   * Invalidação de cache por padrão usando SCAN (não bloqueante em produção)
+   */
+  async delByPattern(pattern: string): Promise<number> {
+    let cursor = '0';
+    let deleted = 0;
+
+    do {
+      const [nextCursor, keys] = await this.client.scan(
+        cursor,
+        'MATCH',
+        pattern,
+        'COUNT',
+        100,
+      );
+      cursor = nextCursor;
+      if (keys.length > 0) {
+        deleted += await this.client.del(...keys);
+      }
+    } while (cursor !== '0');
+
+    return deleted;
+  }
+
+  async incr(key: string): Promise<number> {
+    return this.client.incr(key);
+  }
+
+  async expire(key: string, ttlSeconds: number): Promise<number> {
+    return this.client.expire(key, ttlSeconds);
+  }
+
+  async pttl(key: string): Promise<number> {
+    return this.client.pttl(key);
   }
 
   async exists(key: string): Promise<boolean> {
@@ -84,5 +152,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.logger.error('Redis health check ping failed:', error);
       return false;
     }
+  }
+
+  async pingWithLatency(): Promise<{ healthy: boolean; latencyMs: number }> {
+    const start = Date.now();
+    const healthy = await this.isHealthy();
+    return {
+      healthy,
+      latencyMs: Date.now() - start,
+    };
   }
 }

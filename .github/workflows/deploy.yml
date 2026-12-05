@@ -1,0 +1,117 @@
+name: CD — Build Image & Deploy
+
+on:
+  push:
+    branches:
+      - staging
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Ambiente de destino para deploy'
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  resolve-target:
+    name: Resolve Target Environment
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.set-target.outputs.target }}
+    steps:
+      - id: set-target
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "target=${{ github.event.inputs.environment }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref_name }}" = "main" ]; then
+            echo "target=production" >> "$GITHUB_OUTPUT"
+          else
+            echo "target=staging" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    name: Pre-Deploy Tests & Build
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://autonomous:ci_pass@localhost:5432/autonomous_ci?schema=public
+      REDIS_URL: redis://localhost:6379/0
+      JWT_SECRET: ci_test_jwt_secret_key_must_be_at_least_32_characters_long
+      OMBALA_BASE_URL: https://api.useombala.ao
+      OMBALA_API_TOKEN: ci_mock_token
+      OMBALA_FROM: '900000000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec prisma generate
+      - run: pnpm run lint
+      - run: pnpm run test
+      - run: pnpm run build
+
+  publish-and-deploy:
+    name: Publish Docker Image & Trigger Deploy
+    runs-on: ubuntu-latest
+    needs: [resolve-target, verify]
+    environment: ${{ needs.resolve-target.outputs.target }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runner
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ needs.resolve-target.outputs.target }}
+            ghcr.io/${{ github.repository }}:${{ needs.resolve-target.outputs.target }}-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trigger Coolify Deploy Webhook
+        if: ${{ secrets.COOLIFY_DEPLOY_WEBHOOK_URL != '' }}
+        run: |
+          curl --fail --silent --show-error -X GET \
+            -H "Authorization: Bearer ${{ secrets.COOLIFY_API_TOKEN }}" \
+            "${{ secrets.COOLIFY_DEPLOY_WEBHOOK_URL }}"
+
+      - name: Verify Readiness Probe post-deploy
+        if: ${{ vars.HEALTHCHECK_URL != '' }}
+        run: |
+          echo "A verificar readiness em ${{ vars.HEALTHCHECK_URL }}/api/health/ready..."
+          for i in $(seq 1 12); do
+            if curl --fail --silent "${{ vars.HEALTHCHECK_URL }}/api/health/ready"; then
+              echo ""
+              echo "Deploy verificado com sucesso!"
+              exit 0
+            fi
+            echo "Tentativa $i/12 falhou; a aguardar 10s..."
+            sleep 10
+          done
+          echo "Readiness probe falhou após deploy."
+          exit 1

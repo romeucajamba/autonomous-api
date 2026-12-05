@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
 import {
@@ -116,7 +117,9 @@ export class AdminUsersRepository {
     });
   }
 
-  async createUser(data: AdminCreateUserData): Promise<User & { profile: Profile | null }> {
+  async createUser(
+    data: AdminCreateUserData,
+  ): Promise<User & { profile: Profile | null; wallet?: Card | null }> {
     const role = data.role;
     const status = data.status || UserStatus.ACTIVE;
     const profileRole =
@@ -148,11 +151,12 @@ export class AdminUsersRepository {
         },
       });
 
-      // Criação de cartão/carteira automático para utilizadores CLIENT
+      // Criação e vinculação automática de conta/carteira virtual para utilizadores CLIENT
+      let wallet: Card | null = null;
       if (role === Role.CLIENT) {
         const now = new Date();
-        const lastFour = String(Math.floor(1000 + Math.random() * 9000));
-        await tx.card.create({
+        const lastFour = String(crypto.randomInt(1000, 10000));
+        wallet = await tx.card.create({
           data: {
             userId: user.id,
             cardNumber: `5067 **** **** ${lastFour}`,
@@ -170,7 +174,7 @@ export class AdminUsersRepository {
         });
       }
 
-      return { ...user, profile };
+      return { ...user, profile, wallet };
     });
   }
 

@@ -1,4 +1,12 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
+import {
+  IsEmail,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class RegisterProviderDto {
@@ -50,4 +58,44 @@ export class RegisterProviderDto {
   @IsOptional()
   @IsString()
   bio?: string;
+
+  @ApiPropertyOptional({
+    example: 'individual',
+    enum: ['individual', 'company'],
+    description: 'Tipo de prestador: particular (individual) ou empresa (company)',
+    default: 'individual',
+  })
+  @IsOptional()
+  @IsString()
+  @IsIn(['individual', 'company'])
+  accountType?: 'individual' | 'company' = 'individual';
+
+  @ApiPropertyOptional({
+    example: '001234567LA042',
+    description:
+      'Número do Bilhete de Identidade (BI) — obrigatório (em alternativa ao NIF) para prestadores particulares',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  biNumber?: string;
+
+  @ApiPropertyOptional({
+    example: '5000123456',
+    description:
+      'Número de Identificação Fiscal (NIF) — obrigatório para empresas ou alternativa ao BI para particulares',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  nif?: string;
+
+  @ApiPropertyOptional({
+    example: 'dev-fp-9a8b7c6d',
+    description: 'Identificador/fingerprint do dispositivo para deteção antifraude',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  deviceFingerprint?: string;
 }

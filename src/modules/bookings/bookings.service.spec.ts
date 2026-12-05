@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
 import { BookingsService } from './bookings.service.js';
@@ -350,6 +351,124 @@ describe('BookingsService', () => {
       await expect(
         service.completeRequest('req-1', mockProviderUser),
       ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('orçamentos, reagendamento, bloqueio de agenda, urgência e reputação algorítmica', () => {
+    it('deve permitir ao prestador criar orçamento e ao cliente confirmar o orçamento', async () => {
+      mockRepository.findById.mockResolvedValue(mockRequest);
+      mockRepository.update.mockResolvedValue({
+        ...mockRequest,
+        status: 'quoted',
+        quoteAmount: 25000,
+        quoteStatus: 'pending_client',
+      });
+      mockChatRepository.findRoomByRequestId = vi
+        .fn()
+        .mockResolvedValue({ id: 'chat-room-1' });
+
+      const quoteRes = await service.createQuote(
+        'req-1',
+        { amount: 25000, description: 'Inclui material e instalação' },
+        mockProviderUser,
+      );
+      expect(quoteRes.request.quoteStatus).toBe('pending_client');
+
+      mockRepository.findById.mockResolvedValue({
+        ...mockRequest,
+        status: 'quoted',
+        quoteAmount: 25000,
+        quoteStatus: 'pending_client',
+        quoteValidUntil: new Date(Date.now() + 3600_000),
+      });
+      mockRepository.update.mockResolvedValue({
+        ...mockRequest,
+        status: 'accepted',
+        quoteStatus: 'confirmed',
+        agreedAmount: 25000,
+      });
+
+      const confirmRes = await service.confirmQuote('req-1', mockClientUser);
+      expect(confirmRes.request.status).toBe('accepted');
+      expect(confirmRes.request.agreedAmount).toBe(25000);
+    });
+
+    it('deve impedir reagendamento quando o horário já está reservado (ConflictException)', async () => {
+      mockRepository.findById.mockResolvedValue({
+        ...mockRequest,
+        status: 'accepted',
+        provider: { ...mockRequest.provider, maxConcurrentBookings: 1 },
+      });
+      mockRepository.findOverlappingActiveSlots = vi
+        .fn()
+        .mockResolvedValue([{ id: 'slot-1', slotType: 'booking' }]);
+
+      await expect(
+        service.rescheduleRequest(
+          'req-1',
+          { serviceDate: '2026-12-20', serviceTime: '15:00' },
+          mockClientUser,
+        ),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('deve priorizar prestador disponível no modo urgente (createUrgentRequest)', async () => {
+      mockRepository.findProfileByIdOrUserId.mockResolvedValue(mockClientProfile);
+      mockRepository.findCandidatesForAutoMatch.mockResolvedValue([
+        {
+          id: 'prov-busy',
+          name: 'Indisponível',
+          isAvailableNow: false,
+          badges: [],
+          reviewsReceived: [{ rating: 5 }],
+          catalogItems: [{ priceAmount: 10000 }],
+          user: { id: 'u-busy', status: 'ACTIVE' },
+        },
+        {
+          id: 'prov-fast',
+          name: 'Rápido Disponível',
+          isAvailableNow: true,
+          badges: [{ code: 'FAST_RESPONDER' }],
+          reviewsReceived: [{ rating: 4.8 }],
+          catalogItems: [{ priceAmount: 12000 }],
+          user: { id: 'u-fast', status: 'ACTIVE' },
+        },
+      ]);
+      mockRepository.create.mockResolvedValue({
+        ...mockRequest,
+        providerId: 'prov-fast',
+        providerName: 'Rápido Disponível',
+        isUrgent: true,
+      });
+
+      const res = await service.createUrgentRequest(
+        {
+          serviceQuery: 'Canalização',
+          description: 'Fuga de água grave na cozinha',
+          location: 'Luanda',
+        },
+        mockClientUser,
+      );
+
+      expect(res.matchedProvider.id).toBe('prov-fast');
+      expect(res.notifiedProvidersCount).toBe(2);
+    });
+
+    it('deve recalcular reputação algorítmica do cliente ao cancelar e ao concluir serviço', async () => {
+      mockRepository.recalculateClientReputation = vi.fn().mockResolvedValue({
+        score: 4.25,
+        completedCount: 0,
+        cancellationCount: 1,
+        cancellationRate: 100,
+        tier: 'BOM',
+      });
+      mockRepository.releaseBookingSlotByRequestId = vi.fn().mockResolvedValue({ count: 1 });
+      mockRepository.findById.mockResolvedValue(mockRequest);
+      mockRepository.update.mockResolvedValue({ ...mockRequest, status: 'cancelled' });
+
+      const cancelRes = await service.cancelRequest('req-1', 'Desisti', mockClientUser);
+      expect(cancelRes.clientReputation?.cancellationCount).toBe(1);
+      expect(mockRepository.recalculateClientReputation).toHaveBeenCalledWith('profile-client-1');
     });
   });
 });

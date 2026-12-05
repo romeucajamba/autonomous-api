@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { NotFoundException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  ConflictException,
+} from '@nestjs/common';
 import { ServiceCategoryService } from './service-category.service.js';
 import { Role } from '../../generated/prisma/client.js';
 
@@ -28,6 +32,12 @@ describe('ServiceCategoryService', () => {
       create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
+      findSubcategoriesByCategory: vi.fn(),
+      findSubcategoryById: vi.fn(),
+      findSubcategoryBySlug: vi.fn(),
+      createSubcategory: vi.fn(),
+      updateSubcategory: vi.fn(),
+      deleteSubcategory: vi.fn(),
     };
 
     mockAuditService = {
@@ -152,6 +162,74 @@ describe('ServiceCategoryService', () => {
       expect(mockAuditService.log).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'CATEGORY_DELETED' }),
       );
+    });
+  });
+
+  describe('subcategories & suggested pricing', () => {
+    it('deve validar intervalo de preços sugeridos (rejeitar min > max)', async () => {
+      mockRepository.findBySlug.mockResolvedValue(null);
+
+      await expect(
+        service.createCategory(
+          {
+            name: 'Estuque',
+            suggestedMinPrice: 30000,
+            suggestedMaxPrice: 15000,
+          },
+          'admin-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('deve criar subcategoria com preço base sugerido dentro de uma categoria', async () => {
+      mockRepository.findByIdOrSlug.mockResolvedValue(mockCategory);
+      mockRepository.findSubcategoryBySlug.mockResolvedValue(null);
+      mockRepository.createSubcategory.mockResolvedValue({
+        id: 'sub-1',
+        categoryId: 'cat-1',
+        name: 'Desentupimento de Esgotos',
+        slug: 'canalizacao-desentupimento-de-esgotos',
+        basePriceAmount: 12000,
+        priceCurrency: 'AOA',
+        isActive: true,
+      });
+
+      const sub = await service.createSubcategory(
+        'canalizacao',
+        { name: 'Desentupimento de Esgotos', basePriceAmount: 12000 },
+        'admin-1',
+      );
+
+      expect(sub.id).toBe('sub-1');
+      expect(sub.basePriceAmount).toBe(12000);
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'SUBCATEGORY_CREATED' }),
+      );
+    });
+
+    it('deve atualizar e eliminar subcategoria com sucesso', async () => {
+      mockRepository.findSubcategoryById.mockResolvedValue({
+        id: 'sub-1',
+        categoryId: 'cat-1',
+        name: 'Desentupimento',
+        slug: 'canalizacao-desentupimento',
+      });
+      mockRepository.updateSubcategory.mockResolvedValue({
+        id: 'sub-1',
+        name: 'Desentupimento Urgente',
+        basePriceAmount: 18000,
+      });
+      mockRepository.deleteSubcategory.mockResolvedValue({ id: 'sub-1' });
+
+      const updated = await service.updateSubcategory(
+        'sub-1',
+        { name: 'Desentupimento Urgente', basePriceAmount: 18000 },
+        'admin-1',
+      );
+      expect(updated.basePriceAmount).toBe(18000);
+
+      const deleted = await service.deleteSubcategory('sub-1', 'admin-1');
+      expect(deleted.message).toContain('eliminada com sucesso');
     });
   });
 });

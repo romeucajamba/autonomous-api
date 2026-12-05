@@ -5,6 +5,7 @@ import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
 import { UsersModule } from '../users/users.module.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { env } from '../../config/env.config.js';
 
 @Module({
   imports: [
@@ -13,9 +14,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        secret:
-          configService.get<string>('JWT_SECRET') ||
-          'super_secret_jwt_key_at_least_32_characters_long',
+        secret: configService.get<string>('JWT_SECRET') || env.JWT_SECRET,
         signOptions: {
           expiresIn: (configService.get<string>('JWT_ACCESS_EXPIRATION') || '15m') as any,
         },

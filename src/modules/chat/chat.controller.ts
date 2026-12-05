@@ -2,24 +2,35 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Body,
   Param,
   Query,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
   Ip,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiTags,
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
   ApiParam,
+  ApiConsumes,
 } from '@nestjs/swagger';
 import { ChatService } from './chat.service.js';
+import { ChatGateway } from './chat.gateway.js';
 import { SendMessageDto } from './dto/send-message.dto.js';
 import { QueryChatMessagesDto } from './dto/query-chat.dto.js';
+import {
+  FlagMessageDto,
+  ModerateMessageDto,
+} from './dto/moderate-message.dto.js';
+import { QueryAdminMessagesDto } from './dto/query-admin-messages.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/rbac.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
@@ -32,7 +43,10 @@ import type { JwtPayload } from '../../common/types/jwt-payload.type.js';
 @UseGuards(JwtAuthGuard)
 @Controller('chat')
 export class ChatController {
-  constructor(private readonly chatService: ChatService) {}
+  constructor(
+    private readonly chatService: ChatService,
+    private readonly chatGateway: ChatGateway,
+  ) {}
 
   @Get('rooms')
   @ApiOperation({
@@ -131,7 +145,80 @@ export class ChatController {
     @CurrentUser() user: JwtPayload,
     @Ip() ip: string,
   ) {
-    return this.chatService.sendMessage(roomId, dto, user, ip);
+    const message = await this.chatService.sendMessage(roomId, dto, user, ip);
+    this.chatGateway.emitNewMessage(roomId, message);
+    return message;
+  }
+
+  @Post('rooms/:roomId/messages/image')
+  @HttpCode(HttpStatus.CREATED)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Enviar imagem (foto do problema) no chat temporário',
+    description:
+      'Faz upload de imagem (JPEG/PNG/WEBP até 5 MB), regista como mensagem no chat e transmite em tempo real via WebSocket + notificação push.',
+  })
+  @ApiParam({ name: 'roomId', description: 'UUID da sala de chat' })
+  async sendImageMessage(
+    @Param('roomId') roomId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Body('caption') caption: string | undefined,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    const message = await this.chatService.sendImageMessage(
+      roomId,
+      file,
+      caption,
+      user,
+      ip,
+    );
+    this.chatGateway.emitNewMessage(roomId, message);
+    return message;
+  }
+
+  @Post('messages/:messageId/flag')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Denunciar / sinalizar mensagem suspeita para moderação',
+  })
+  @ApiParam({ name: 'messageId', description: 'UUID da mensagem a sinalizar' })
+  async flagMessage(
+    @Param('messageId') messageId: string,
+    @Body() dto: FlagMessageDto,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.chatService.flagMessage(messageId, dto, user, ip);
+  }
+
+  @Get('admin/messages')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Painel de Moderação: Acesso integral a todas as mensagens da plataforma (Admin)',
+    description:
+      'Permite ao administrador visualizar e filtrar todas as mensagens (incluindo chats temporários encerrados e mensagens suspeitas sinalizadas).',
+  })
+  async adminListAllMessages(@Query() query: QueryAdminMessagesDto) {
+    return this.chatService.adminListAllMessages(query);
+  }
+
+  @Patch('admin/messages/:messageId/moderate')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Painel de Moderação: Analisar ou remover mensagem suspeita (Admin)',
+  })
+  @ApiParam({ name: 'messageId', description: 'UUID da mensagem' })
+  async adminModerateMessage(
+    @Param('messageId') messageId: string,
+    @Body() dto: ModerateMessageDto,
+    @CurrentUser() adminUser: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.chatService.adminModerateMessage(messageId, dto, adminUser, ip);
   }
 
   @Get('admin/rooms')

@@ -13,6 +13,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { ChatService } from './chat.service.js';
 import { JwtPayload } from '../../common/types/jwt-payload.type.js';
+import { env } from '../../config/env.config.js';
 
 interface AuthenticatedSocket extends Socket {
   data: {
@@ -57,13 +58,17 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
 
       const token = String(authHeader).replace(/^Bearer\s+/i, '');
-      const secret =
-        this.configService.get<string>('JWT_SECRET') ||
-        'super_secret_jwt_key_at_least_32_characters_long';
+      const secret = this.configService.get<string>('JWT_SECRET') || env.JWT_SECRET;
 
       const payload = await this.jwtService.verifyAsync<JwtPayload>(token, {
         secret,
       });
+
+      if (payload.tokenType === 'refresh') {
+        this.logger.warn(`[WS_AUTH_FAILED] Refresh token rejeitado no socket ${client.id}`);
+        client.disconnect(true);
+        return;
+      }
 
       client.data = { user: payload };
 
@@ -103,7 +108,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       const room = await this.chatService.getRoomById(data.roomId, user);
       const roomChannel = `room_${data.roomId}`;
 
-      client.join(roomChannel);
+      await client.join(roomChannel);
 
       this.logger.log(
         `[WS_JOIN_ROOM] ${user.name} (${user.sub}) ingressou no canal ${roomChannel}`,
@@ -130,12 +135,12 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
    * Sair da sala de chat temporária
    */
   @SubscribeMessage('leave_room')
-  handleLeaveRoom(
+  async handleLeaveRoom(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() data: { roomId: string },
   ) {
     const roomChannel = `room_${data.roomId}`;
-    client.leave(roomChannel);
+    await client.leave(roomChannel);
     return { event: 'left_room', roomId: data.roomId };
   }
 
@@ -145,7 +150,13 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @SubscribeMessage('send_message')
   async handleSendMessage(
     @ConnectedSocket() client: AuthenticatedSocket,
-    @MessageBody() data: { roomId: string; content: string },
+    @MessageBody()
+    data: {
+      roomId: string;
+      content: string;
+      attachmentUrl?: string;
+      messageType?: 'text' | 'image';
+    },
   ) {
     const user = client.data?.user;
     if (!user) {
@@ -155,7 +166,11 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     try {
       const savedMessage = await this.chatService.sendMessage(
         data.roomId,
-        { content: data.content },
+        {
+          content: data.content,
+          attachmentUrl: data.attachmentUrl,
+          messageType: data.messageType,
+        },
         user,
         client.handshake.address,
       );
@@ -188,10 +203,12 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @MessageBody() data: { roomId: string; isTyping: boolean },
   ) {
     const user = client.data?.user;
-    if (!user) return;
+    if (!user || !data?.roomId) return;
 
     const roomChannel = `room_${data.roomId}`;
-    // Notifica o outro participante (excluindo quem está a digitar)
+    // Só permite emitir digitação se o socket realmente pertence à sala
+    if (!client.rooms.has(roomChannel)) return;
+
     client.to(roomChannel).emit('user_typing', {
       roomId: data.roomId,
       userId: user.sub,
@@ -201,10 +218,23 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   /**
+   * Emite nova mensagem em tempo real para a sala (também chamado pelo REST controller e Bookings)
+   */
+  emitNewMessage(roomId: string, message: unknown) {
+    if (!this.server) return;
+    const roomChannel = `room_${roomId}`;
+    this.server.to(roomChannel).emit('new_message', {
+      roomId,
+      message,
+    });
+  }
+
+  /**
    * Notificar o encerramento do chat em tempo real via WebSocket
    * Chamado quando o serviço prestado é concluído ou cancelado
    */
   notifyRoomClosed(roomId: string, reason?: string) {
+    if (!this.server) return;
     const roomChannel = `room_${roomId}`;
     this.server.to(roomChannel).emit('room_closed', {
       roomId,

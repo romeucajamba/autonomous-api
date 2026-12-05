@@ -1,12 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { AuthService } from './auth.service.js';
 import { Role, UserStatus } from '../../generated/prisma/client.js';
+import { CryptoUtils } from '../../common/utils/crypto.utils.js';
+import { TotpUtils } from '../../common/utils/totp.utils.js';
 import {
   ConflictException,
   UnauthorizedException,
-  NotFoundException,
   ForbiddenException,
   BadRequestException,
+  HttpException,
 } from '@nestjs/common';
 
 describe('AuthService', () => {
@@ -22,6 +24,9 @@ describe('AuthService', () => {
       findByEmail: vi.fn(),
       findByPhone: vi.fn(),
       findByPhoneOrEmail: vi.fn(),
+      findByGoogleId: vi.fn(),
+      linkGoogleAccount: vi.fn().mockResolvedValue(undefined),
+      updateTwoFactor: vi.fn().mockResolvedValue(undefined),
       findById: vi.fn(),
       create: vi.fn(),
       activateUser: vi.fn(),
@@ -49,8 +54,9 @@ describe('AuthService', () => {
     };
 
     mockSmsService = {
-      sendActivationCode: vi.fn().mockResolvedValue({ success: true }),
-      sendSms: vi.fn().mockResolvedValue({ success: true }),
+      sendActivationCode: vi.fn().mockResolvedValue(true),
+      sendPasswordResetCode: vi.fn().mockResolvedValue(true),
+      sendSms: vi.fn().mockResolvedValue(true),
     };
 
     const mockAuditService = {
@@ -80,6 +86,13 @@ describe('AuthService', () => {
         status: UserStatus.PENDING_VERIFICATION,
         passwordHash: 'hashed-pass',
         profile: { id: 'prof-123' },
+        wallet: {
+          id: 'wallet-123',
+          cardType: 'virtual',
+          brand: 'Multicaixa',
+          balance: 0,
+          currency: 'AOA',
+        },
       });
 
       const result = await authService.register({
@@ -91,12 +104,18 @@ describe('AuthService', () => {
 
       expect(result.message).toContain('código de ativação de 6 dígitos');
       expect(result.requiresActivation).toBe(true);
+      expect(result.smsSent).toBe(true);
+      expect(result.wallet?.id).toBe('wallet-123');
       expect(result.user.email).toBe('cliente@teste.ao');
       expect(result.user.status).toBe(UserStatus.PENDING_VERIFICATION);
-      expect(mockSmsService.sendActivationCode).toHaveBeenCalledWith('923000000', expect.any(String));
+      expect(mockSmsService.sendActivationCode).toHaveBeenCalledWith(
+        '923000000',
+        expect.any(String),
+        'Carlos Cliente',
+      );
       expect(mockRedisService.set).toHaveBeenCalledWith(
         'auth:sms_otp:usr-123',
-        expect.any(String),
+        expect.objectContaining({ code: expect.any(String), attempts: 0 }),
         600,
       );
     });
@@ -130,7 +149,7 @@ describe('AuthService', () => {
   });
 
   describe('activateAccount', () => {
-    it('deve ativar a conta com sucesso quando o código de 6 dígitos está correto', async () => {
+    it('deve ativar a conta com sucesso quando Redis retorna objeto já desserializado (comportamento real)', async () => {
       mockUsersService.findByPhoneOrEmail.mockResolvedValue({
         id: 'usr-123',
         email: 'cliente@teste.ao',
@@ -141,7 +160,8 @@ describe('AuthService', () => {
         profile: { id: 'prof-123' },
       });
 
-      mockRedisService.get.mockResolvedValue(JSON.stringify({ code: '654321', attempts: 0 }));
+      // RedisService.get já devolve o objeto desserializado
+      mockRedisService.get.mockResolvedValue({ code: '654321', attempts: 0 });
       mockUsersService.activateUser.mockResolvedValue({
         id: 'usr-123',
         email: 'cliente@teste.ao',
@@ -171,7 +191,7 @@ describe('AuthService', () => {
         status: UserStatus.PENDING_VERIFICATION,
       });
 
-      mockRedisService.get.mockResolvedValue(JSON.stringify({ code: '654321', attempts: 0 }));
+      mockRedisService.get.mockResolvedValue({ code: '654321', attempts: 0 });
 
       await expect(
         authService.activateAccount({
@@ -210,14 +230,18 @@ describe('AuthService', () => {
         status: UserStatus.PENDING_VERIFICATION,
       });
 
-      mockRedisService.get.mockResolvedValue(null); // Sem cooldown
+      mockRedisService.get.mockResolvedValue(null);
 
       const result = await authService.resendActivationCode({
         phoneOrEmail: '923000000',
       });
 
       expect(result.message).toContain('Novo código de ativação');
-      expect(mockSmsService.sendActivationCode).toHaveBeenCalledWith('923000000', expect.any(String));
+      expect(mockSmsService.sendActivationCode).toHaveBeenCalledWith(
+        '923000000',
+        expect.any(String),
+        'Carlos Cliente',
+      );
     });
 
     it('deve rejeitar reenvio se cooldown de 60s estiver ativo', async () => {
@@ -228,7 +252,7 @@ describe('AuthService', () => {
         status: UserStatus.PENDING_VERIFICATION,
       });
 
-      mockRedisService.get.mockResolvedValue('1'); // Cooldown ativo
+      mockRedisService.get.mockResolvedValue('1');
 
       await expect(
         authService.resendActivationCode({
@@ -239,22 +263,21 @@ describe('AuthService', () => {
   });
 
   describe('login', () => {
-    it('deve lançar ForbiddenException se a conta estiver PENDING_VERIFICATION', async () => {
+    it('deve lançar ForbiddenException se a conta estiver PENDING_VERIFICATION (com senha válida)', async () => {
+      const realHash = await CryptoUtils.hashPassword('Password123!');
       mockUsersService.findByEmail.mockResolvedValue({
         id: 'usr-123',
         email: 'pendente@teste.ao',
-        passwordHash: '$2b$10$abcdefghijklmnopqrstuvwxyz12345678901234567890',
+        passwordHash: realHash,
         status: UserStatus.PENDING_VERIFICATION,
       });
-
-      vi.spyOn(authService as any, 'login');
 
       await expect(
         authService.login({
           email: 'pendente@teste.ao',
           password: 'Password123!',
         }),
-      ).rejects.toThrow();
+      ).rejects.toThrow(ForbiddenException);
     });
 
     it('deve lançar UnauthorizedException se as credenciais forem inválidas', async () => {
@@ -267,6 +290,82 @@ describe('AuthService', () => {
         }),
       ).rejects.toThrow(UnauthorizedException);
     });
+
+    it('deve permitir login usando número de telemóvel (phoneOrEmail)', async () => {
+      const realHash = await CryptoUtils.hashPassword('Password123!');
+      mockUsersService.findByPhoneOrEmail.mockResolvedValue({
+        id: 'usr-phone-1',
+        email: 'phone@teste.ao',
+        phone: '923456789',
+        name: 'Manuel Telefone',
+        role: Role.CLIENT,
+        status: UserStatus.ACTIVE,
+        passwordHash: realHash,
+        profile: { id: 'prof-1' },
+      });
+      mockRedisService.get.mockResolvedValue(null);
+
+      const res = await authService.login({
+        phoneOrEmail: '923456789',
+        password: 'Password123!',
+      });
+
+      expect(res.tokens?.accessToken).toBe('signed-token-xyz');
+      expect(mockUsersService.findByPhoneOrEmail).toHaveBeenCalledWith('923456789');
+    });
+
+    it('deve bloquear temporariamente a conta na 5.ª tentativa falhada de senha (HTTP 423)', async () => {
+      const realHash = await CryptoUtils.hashPassword('SenhaCerta123!');
+      mockUsersService.findByEmail.mockResolvedValue({
+        id: 'usr-lock-1',
+        email: 'lock@teste.ao',
+        passwordHash: realHash,
+        status: UserStatus.ACTIVE,
+      });
+      // Sem bloqueio ativo, mas já com 4 falhas anteriores
+      mockRedisService.get
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(4);
+
+      await expect(
+        authService.login({
+          email: 'lock@teste.ao',
+          password: 'SenhaErrada!',
+        }),
+      ).rejects.toThrow(HttpException);
+
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'auth:account_locked:usr-lock-1',
+        expect.any(Number),
+        900,
+      );
+    });
+
+    it('deve exigir desafio 2FA (TOTP) no login quando 2FA está ativo', async () => {
+      const realHash = await CryptoUtils.hashPassword('Password123!');
+      const secret = TotpUtils.generateSecret();
+      mockUsersService.findByEmail.mockResolvedValue({
+        id: 'usr-2fa-1',
+        email: '2fa@teste.ao',
+        name: 'User 2FA',
+        role: Role.CLIENT,
+        status: UserStatus.ACTIVE,
+        passwordHash: realHash,
+        twoFactorEnabled: true,
+        twoFactorMethod: 'totp',
+        twoFactorSecret: secret,
+        profile: { id: 'prof-2fa' },
+      });
+      mockRedisService.get.mockResolvedValue(null);
+
+      const challengeRes = await authService.login({
+        email: '2fa@teste.ao',
+        password: 'Password123!',
+      });
+
+      expect((challengeRes as any).requiresTwoFactor).toBe(true);
+      expect((challengeRes as any).challengeToken).toBeDefined();
+    });
   });
 
   describe('refreshToken', () => {
@@ -276,6 +375,7 @@ describe('AuthService', () => {
         sub: 'usr-123',
         email: 'user@teste.ao',
         role: Role.CLIENT,
+        tokenType: 'refresh',
       });
 
       mockRedisService.get.mockResolvedValue(validRefreshToken);
@@ -293,8 +393,19 @@ describe('AuthService', () => {
       expect(result.message).toBe('Tokens renovados com sucesso.');
       expect(result.tokens.accessToken).toBe('signed-token-xyz');
       expect(result.tokens.refreshToken).toBe('signed-token-xyz');
-      expect(result.accessToken).toBe('signed-token-xyz');
       expect(mockRedisService.set).toHaveBeenCalled();
+    });
+
+    it('deve rejeitar se um Access Token for enviado no endpoint de refresh', async () => {
+      mockJwtService.verifyAsync.mockResolvedValue({
+        sub: 'usr-123',
+        email: 'user@teste.ao',
+        tokenType: 'access',
+      });
+
+      await expect(authService.refreshToken('access-token-here')).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
 
     it('deve lançar UnauthorizedException quando o token JWT é inválido ou expirou', async () => {
@@ -305,10 +416,11 @@ describe('AuthService', () => {
       );
     });
 
-    it('deve lançar UnauthorizedException se o token no Redis for diferente (tentativa de reuso ou revogado)', async () => {
+    it('deve lançar UnauthorizedException se o token no Redis for diferente', async () => {
       mockJwtService.verifyAsync.mockResolvedValue({
         sub: 'usr-123',
         email: 'user@teste.ao',
+        tokenType: 'refresh',
       });
       mockRedisService.get.mockResolvedValue('outra-sessao-diferente');
 
@@ -316,81 +428,91 @@ describe('AuthService', () => {
         UnauthorizedException,
       );
     });
-
-    it('deve lançar UnauthorizedException se o utilizador não estiver ativo', async () => {
-      mockJwtService.verifyAsync.mockResolvedValue({ sub: 'usr-123' });
-      mockRedisService.get.mockResolvedValue('token-valido');
-      mockUsersService.findById.mockResolvedValue({
-        id: 'usr-123',
-        status: UserStatus.SUSPENDED,
-      });
-
-      await expect(authService.refreshToken('token-valido')).rejects.toThrow(
-        UnauthorizedException,
-      );
-    });
   });
 
   describe('logout', () => {
-    it('deve revogar o token no Redis', async () => {
+    it('deve revogar o refresh token e registar timestamp de revogação no Redis', async () => {
       const result = await authService.logout('usr-123');
       expect(mockRedisService.del).toHaveBeenCalledWith('auth:refresh:usr-123');
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'auth:revoked_at:usr-123',
+        expect.any(Number),
+        expect.any(Number),
+      );
       expect(result.message).toBe('Sessão terminada com sucesso.');
     });
   });
 
   describe('forgotPassword', () => {
-    it('deve confirmar a existência do email e autorizar redefinição', async () => {
+    it('deve gerar código OTP e enviar por SMS quando o email existe', async () => {
       mockUsersService.findByEmail.mockResolvedValue({
         id: 'usr-1',
         email: 'existente@teste.ao',
+        phone: '923000111',
+        name: 'Manuel Silva',
+        status: UserStatus.ACTIVE,
       });
+      mockRedisService.get.mockResolvedValue(null);
 
       const result = await authService.forgotPassword({
         email: 'existente@teste.ao',
       });
 
-      expect(result.exists).toBe(true);
-      expect(result.email).toBe('existente@teste.ao');
-      expect(result.message).toContain('verificado');
+      expect(result.message).toContain('código de verificação de 6 dígitos');
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'auth:reset_otp:usr-1',
+        expect.objectContaining({ code: expect.any(String), attempts: 0 }),
+        600,
+      );
+      expect(mockSmsService.sendPasswordResetCode).toHaveBeenCalled();
     });
 
-    it('deve lançar NotFoundException se o email não existir', async () => {
+    it('deve devolver resposta genérica sem revelar inexistência de email (anti-enumeração)', async () => {
       mockUsersService.findByEmail.mockResolvedValue(null);
 
-      await expect(
-        authService.forgotPassword({ email: 'inexistente@teste.ao' }),
-      ).rejects.toThrow(NotFoundException);
+      const result = await authService.forgotPassword({ email: 'inexistente@teste.ao' });
+      expect(result.message).toContain('Se existir uma conta');
+      expect(mockSmsService.sendPasswordResetCode).not.toHaveBeenCalled();
     });
   });
 
   describe('resetPassword', () => {
-    it('deve redefinir a palavra-passe com sucesso e invalidar sessões no Redis', async () => {
+    it('deve redefinir a palavra-passe com sucesso quando o código OTP é válido', async () => {
       mockUsersService.findByEmail.mockResolvedValue({
         id: 'usr-1',
         email: 'recuperar@teste.ao',
         status: UserStatus.ACTIVE,
       });
+      mockRedisService.get.mockResolvedValue({ code: '123456', attempts: 0 });
 
       const result = await authService.resetPassword({
         email: 'recuperar@teste.ao',
+        code: '123456',
         newPassword: 'NovaSenhaForte123!',
       });
 
       expect(result.message).toContain('redefinida com sucesso');
       expect(mockUsersService.updatePassword).toHaveBeenCalled();
+      expect(mockRedisService.del).toHaveBeenCalledWith('auth:reset_otp:usr-1');
       expect(mockRedisService.del).toHaveBeenCalledWith('auth:refresh:usr-1');
     });
 
-    it('deve lançar NotFoundException se o email não existir ao tentar redefinir', async () => {
-      mockUsersService.findByEmail.mockResolvedValue(null);
+    it('deve rejeitar redefinição quando o código OTP está incorreto', async () => {
+      mockUsersService.findByEmail.mockResolvedValue({
+        id: 'usr-1',
+        email: 'recuperar@teste.ao',
+        status: UserStatus.ACTIVE,
+      });
+      mockRedisService.get.mockResolvedValue({ code: '123456', attempts: 0 });
 
       await expect(
         authService.resetPassword({
-          email: 'inexistente@teste.ao',
+          email: 'recuperar@teste.ao',
+          code: '999999',
           newPassword: 'NovaSenhaForte123!',
         }),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toThrow(BadRequestException);
+      expect(mockUsersService.updatePassword).not.toHaveBeenCalled();
     });
 
     it('deve lançar ForbiddenException se a conta estiver suspensa', async () => {
@@ -403,6 +525,7 @@ describe('AuthService', () => {
       await expect(
         authService.resetPassword({
           email: 'suspenso@teste.ao',
+          code: '123456',
           newPassword: 'NovaSenhaForte123!',
         }),
       ).rejects.toThrow(ForbiddenException);

@@ -1,0 +1,90 @@
+name: CI — Lint, Tests & Build
+
+on:
+  push:
+    branches: [main, staging, develop]
+  pull_request:
+    branches: [main, staging, develop]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-test-build:
+    name: Lint, Unit Tests & Build
+    runs-on: ubuntu-latest
+
+    env:
+      NODE_ENV: test
+      PORT: 3000
+      APP_NAME: autonomous-api-ci
+      DATABASE_URL: postgresql://autonomous:ci_pass@localhost:5432/autonomous_ci?schema=public
+      REDIS_URL: redis://localhost:6379/0
+      JWT_SECRET: ci_test_jwt_secret_key_must_be_at_least_32_characters_long
+      JWT_ACCESS_EXPIRATION: 15m
+      JWT_REFRESH_EXPIRATION: 7d
+      CORS_ORIGIN: http://localhost:3000
+      LOG_FORMAT: json
+      LOG_LEVEL: warn
+      SWAGGER_ENABLED: 'false'
+      OMBALA_BASE_URL: https://api.useombala.ao
+      OMBALA_API_TOKEN: ci_mock_token
+      OMBALA_FROM: '900000000'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma Client
+        run: pnpm exec prisma generate
+
+      - name: Run linter (oxlint)
+        run: pnpm run lint
+
+      - name: Run unit tests with coverage
+        run: pnpm run test:cov
+
+      - name: Build NestJS application
+        run: pnpm run build
+
+      - name: Upload coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-coverage
+          path: coverage/
+          if-no-files-found: ignore
+
+  docker-verify:
+    name: Docker Image Build Check
+    runs-on: ubuntu-latest
+    needs: lint-test-build
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify production Docker build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runner
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

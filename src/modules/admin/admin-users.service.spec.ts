@@ -64,6 +64,7 @@ describe('AdminUsersService', () => {
 
     mockRedisService = {
       del: vi.fn().mockResolvedValue(1),
+      set: vi.fn().mockResolvedValue(undefined),
     };
 
     service = new AdminUsersService(

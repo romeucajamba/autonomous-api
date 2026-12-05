@@ -25,9 +25,9 @@ export class AppController {
 
   @Get('api/health')
   @ApiOperation({
-    summary: 'Health check dos serviços (PostgreSQL e Redis)',
+    summary: 'Health check completo (PostgreSQL, Redis e Filas BullMQ)',
     description:
-      'Verifica a conectividade e operabilidade do banco de dados relacional (PostgreSQL) e do serviço de cache/filas (Redis). Retorna 200 se ambos estiverem saudáveis ou 503 se houver degradação.',
+      'Verifica a conectividade, latência e operabilidade da base de dados relacional (PostgreSQL), Redis e filas assíncronas BullMQ. Retorna 200 se saudável ou 503 se degradado.',
   })
   @ApiResponse({
     status: 200,
@@ -45,5 +45,33 @@ export class AppController {
         : HttpStatus.SERVICE_UNAVAILABLE;
 
     return res.status(statusCode).json(health);
+  }
+
+  @Get('api/health/live')
+  @ApiOperation({
+    summary: 'Liveness Probe (Processo vivo)',
+    description:
+      'Sonda rápida sem dependências externas usada por Docker, Kubernetes ou Coolify para verificar se o processo Node.js está vivo.',
+  })
+  @ApiResponse({ status: 200, description: 'Processo vivo e responsivo.' })
+  getLiveness() {
+    return this.appService.checkLiveness();
+  }
+
+  @Get('api/health/ready')
+  @ApiOperation({
+    summary: 'Readiness Probe (Pronto para receber tráfego)',
+    description:
+      'Verifica conectividade com PostgreSQL, Redis e filas BullMQ antes de rotear tráfego HTTP para esta instância. Retorna 200 (ready) ou 503 (not_ready).',
+  })
+  @ApiResponse({ status: 200, description: 'Instância pronta para receber tráfego.' })
+  @ApiResponse({ status: 503, description: 'Instância indisponível / dependências offline.' })
+  async getReadiness(@Res() res: Response) {
+    const readiness = await this.appService.checkReadiness();
+    const statusCode = readiness.ready
+      ? HttpStatus.OK
+      : HttpStatus.SERVICE_UNAVAILABLE;
+
+    return res.status(statusCode).json(readiness);
   }
 }

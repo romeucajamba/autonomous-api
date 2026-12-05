@@ -78,10 +78,28 @@ export class SmsService {
     const displayName = name ? ` ${name.split(' ')[0]}` : '';
     const message = `[Autonomous] Ola${displayName}! O seu codigo de confirmacao para ativar a sua conta e: ${code}. Valido por 10 minutos.`;
 
-    // Log visível no terminal para facilidade de desenvolvimento, depuração e testes
-    this.logger.log(
-      `[SMS_ACTIVATION_CODE] Código de 6 dígitos gerado para ${phone}: [ ${code} ]`,
-    );
+    // Log visível apenas fora de produção para depuração e testes
+    if (env.NODE_ENV !== 'production') {
+      this.logger.log(
+        `[SMS_ACTIVATION_CODE] Código de 6 dígitos gerado para ${phone}: [ ${code} ]`,
+      );
+    }
+
+    return this.sendSms(phone, message);
+  }
+
+  /**
+   * Envia código OTP de 6 dígitos via SMS para recuperação/redefinição segura da palavra-passe
+   */
+  async sendPasswordResetCode(phone: string, code: string, name?: string): Promise<boolean> {
+    const displayName = name ? ` ${name.split(' ')[0]}` : '';
+    const message = `[Autonomous] Ola${displayName}! O seu codigo de verificacao para redefinir a palavra-passe e: ${code}. Valido por 10 minutos. Se nao solicitou, ignore esta mensagem.`;
+
+    if (env.NODE_ENV !== 'production') {
+      this.logger.log(
+        `[SMS_RESET_CODE] Código de recuperação de 6 dígitos gerado para ${phone}: [ ${code} ]`,
+      );
+    }
 
     return this.sendSms(phone, message);
   }

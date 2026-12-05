@@ -87,5 +87,52 @@ describe('Environment Configuration (Zod Schema)', () => {
       'CONFIG_VALIDATION_ERROR',
     );
   });
+
+  it('deve definir LOG_FORMAT como json por padrão em produção e staging', () => {
+    const prodParsed = validateEnv({
+      ...validMockConfig,
+      NODE_ENV: 'production',
+      CORS_ORIGIN: 'https://autonomous.ao',
+    });
+    expect(prodParsed.LOG_FORMAT).toBe('json');
+
+    const stagingParsed = validateEnv({
+      ...validMockConfig,
+      NODE_ENV: 'staging',
+      CORS_ORIGIN: 'https://staging.autonomous.ao',
+    });
+    expect(stagingParsed.LOG_FORMAT).toBe('json');
+  });
+
+  it('deve rejeitar CORS_ORIGIN="*" em ambiente de produção quando CORS_ALLOW_ALL=false', () => {
+    expect(() =>
+      validateEnv({
+        ...validMockConfig,
+        NODE_ENV: 'production',
+        CORS_ALLOW_ALL: 'false',
+        CORS_ORIGIN: '*',
+      }),
+    ).toThrow('CORS_ORIGIN');
+  });
+
+  it('deve permitir CORS aberto em fase de integração quando CORS_ALLOW_ALL=true', () => {
+    const parsed = validateEnv({
+      ...validMockConfig,
+      NODE_ENV: 'production',
+      CORS_ALLOW_ALL: 'true',
+      CORS_ORIGIN: '*',
+    });
+    expect(parsed.CORS_ALLOW_ALL).toBe(true);
+    expect(parsed.CORS_ORIGIN).toBe('*');
+  });
+
+  it('deve rejeitar API_ACCESS_TOKEN fraco (menor que 32 caracteres)', () => {
+    expect(() =>
+      validateEnv({
+        ...validMockConfig,
+        API_ACCESS_TOKEN: 'token-fraco-123',
+      }),
+    ).toThrow('API_ACCESS_TOKEN');
+  });
 });
 

@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  BadRequestException,
   Logger,
 } from '@nestjs/common';
 import { ServiceCategoryRepository } from './service-category.repository.js';
@@ -9,7 +10,13 @@ import { AuditService } from '../audit/audit.service.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
 import { QueryCategoryDto } from './dto/query-category.dto.js';
-import { ServiceCategory, Role } from '../../generated/prisma/client.js';
+import { CreateSubcategoryDto } from './dto/create-subcategory.dto.js';
+import { UpdateSubcategoryDto } from './dto/update-subcategory.dto.js';
+import {
+  ServiceCategory,
+  ServiceSubcategory,
+  Role,
+} from '../../generated/prisma/client.js';
 
 @Injectable()
 export class ServiceCategoryService {
@@ -29,6 +36,23 @@ export class ServiceCategoryService {
       .trim()
       .replace(/[^a-z0-9 ]/g, '') // remove caracteres especiais
       .replace(/\s+/g, '-'); // substitui espaços por hífens
+  }
+
+  private validatePriceRange(
+    minPrice?: number | null,
+    maxPrice?: number | null,
+  ) {
+    if (
+      minPrice !== undefined &&
+      minPrice !== null &&
+      maxPrice !== undefined &&
+      maxPrice !== null &&
+      minPrice > maxPrice
+    ) {
+      throw new BadRequestException(
+        'O preço mínimo sugerido não pode ser superior ao preço máximo sugerido.',
+      );
+    }
   }
 
   /**
@@ -58,6 +82,11 @@ export class ServiceCategoryService {
       take: limit,
       search: query.search,
       isActive,
+      ...(query.minPrice !== undefined ? { minPrice: query.minPrice } : {}),
+      ...(query.maxPrice !== undefined ? { maxPrice: query.maxPrice } : {}),
+      ...(query.includeSubcategories !== undefined
+        ? { includeSubcategories: query.includeSubcategories }
+        : {}),
     });
 
     return {
@@ -72,11 +101,11 @@ export class ServiceCategoryService {
   }
 
   /**
-   * Obter categoria por ID ou Slug
+   * Obter categoria por ID ou Slug (categorias inativas são ocultas para não-admins)
    */
-  async getByIdOrSlug(idOrSlug: string): Promise<ServiceCategory> {
+  async getByIdOrSlug(idOrSlug: string, userRole?: Role): Promise<ServiceCategory> {
     const category = await this.repository.findByIdOrSlug(idOrSlug);
-    if (!category) {
+    if (!category || (!category.isActive && userRole !== Role.ADMIN)) {
       throw new NotFoundException('Categoria de serviço não encontrada.');
     }
     return category;
@@ -97,11 +126,25 @@ export class ServiceCategoryService {
       throw new ConflictException(`Já existe uma categoria registada com o slug "${slug}".`);
     }
 
+    this.validatePriceRange(dto.suggestedMinPrice, dto.suggestedMaxPrice);
+
     const created = await this.repository.create({
       name: dto.name.trim(),
       slug,
       description: dto.description?.trim(),
       icon: dto.icon?.trim(),
+      ...(dto.basePriceAmount !== undefined
+        ? { basePriceAmount: dto.basePriceAmount }
+        : {}),
+      ...(dto.suggestedMinPrice !== undefined
+        ? { suggestedMinPrice: dto.suggestedMinPrice }
+        : {}),
+      ...(dto.suggestedMaxPrice !== undefined
+        ? { suggestedMaxPrice: dto.suggestedMaxPrice }
+        : {}),
+      ...(dto.priceCurrency !== undefined
+        ? { priceCurrency: dto.priceCurrency }
+        : {}),
       isActive: dto.isActive !== undefined ? dto.isActive : true,
     });
 
@@ -154,11 +197,32 @@ export class ServiceCategoryService {
       }
     }
 
+    this.validatePriceRange(
+      dto.suggestedMinPrice !== undefined
+        ? dto.suggestedMinPrice
+        : category.suggestedMinPrice,
+      dto.suggestedMaxPrice !== undefined
+        ? dto.suggestedMaxPrice
+        : category.suggestedMaxPrice,
+    );
+
     const updated = await this.repository.update(id, {
       name: dto.name !== undefined ? dto.name.trim() : undefined,
       slug,
       description: dto.description !== undefined ? dto.description.trim() : undefined,
       icon: dto.icon !== undefined ? dto.icon.trim() : undefined,
+      ...(dto.basePriceAmount !== undefined
+        ? { basePriceAmount: dto.basePriceAmount }
+        : {}),
+      ...(dto.suggestedMinPrice !== undefined
+        ? { suggestedMinPrice: dto.suggestedMinPrice }
+        : {}),
+      ...(dto.suggestedMaxPrice !== undefined
+        ? { suggestedMaxPrice: dto.suggestedMaxPrice }
+        : {}),
+      ...(dto.priceCurrency !== undefined
+        ? { priceCurrency: dto.priceCurrency }
+        : {}),
       isActive: dto.isActive !== undefined ? dto.isActive : undefined,
     });
 
@@ -216,6 +280,171 @@ export class ServiceCategoryService {
 
     return {
       message: 'Categoria de serviço eliminada com sucesso.',
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // SUBCATEGORIAS / SERVIÇOS ESPECÍFICOS DENTRO DE CADA CATEGORIA
+  // ---------------------------------------------------------------------------
+
+  async listSubcategories(
+    categoryIdOrSlug: string,
+    search?: string,
+    userRole?: Role,
+  ): Promise<{ category: ServiceCategory; data: ServiceSubcategory[] }> {
+    const category = await this.getByIdOrSlug(categoryIdOrSlug, userRole);
+    const isActive = userRole === Role.ADMIN ? undefined : true;
+
+    const data = await this.repository.findSubcategoriesByCategory({
+      categoryId: category.id,
+      isActive,
+      search,
+    });
+
+    return { category, data };
+  }
+
+  async createSubcategory(
+    categoryIdOrSlug: string,
+    dto: CreateSubcategoryDto,
+    adminId: string,
+    ipAddress?: string,
+  ): Promise<ServiceSubcategory> {
+    const category = await this.repository.findByIdOrSlug(categoryIdOrSlug);
+    if (!category) {
+      throw new NotFoundException('Categoria pai não encontrada.');
+    }
+
+    this.validatePriceRange(dto.suggestedMinPrice, dto.suggestedMaxPrice);
+
+    const slug = dto.slug?.trim() || `${category.slug}-${this.slugify(dto.name)}`;
+    const existing = await this.repository.findSubcategoryBySlug(slug);
+    if (existing) {
+      throw new ConflictException(
+        `Já existe uma subcategoria registada com o slug "${slug}".`,
+      );
+    }
+
+    const created = await this.repository.createSubcategory({
+      category: { connect: { id: category.id } },
+      name: dto.name.trim(),
+      slug,
+      description: dto.description?.trim(),
+      icon: dto.icon?.trim(),
+      basePriceAmount: dto.basePriceAmount,
+      suggestedMinPrice: dto.suggestedMinPrice,
+      suggestedMaxPrice: dto.suggestedMaxPrice,
+      priceCurrency: dto.priceCurrency || category.priceCurrency || 'AOA',
+      isActive: dto.isActive !== undefined ? dto.isActive : true,
+    });
+
+    await this.auditService.log({
+      userId: adminId,
+      action: 'SUBCATEGORY_CREATED',
+      entity: 'ServiceSubcategory',
+      entityId: created.id,
+      details: {
+        categoryId: category.id,
+        name: created.name,
+        slug: created.slug,
+        basePriceAmount: created.basePriceAmount,
+      },
+      ipAddress,
+    });
+
+    return created;
+  }
+
+  async updateSubcategory(
+    subId: string,
+    dto: UpdateSubcategoryDto,
+    adminId: string,
+    ipAddress?: string,
+  ): Promise<ServiceSubcategory> {
+    const sub = await this.repository.findSubcategoryById(subId);
+    if (!sub) {
+      throw new NotFoundException('Subcategoria de serviço não encontrada.');
+    }
+
+    this.validatePriceRange(
+      dto.suggestedMinPrice !== undefined
+        ? dto.suggestedMinPrice
+        : sub.suggestedMinPrice,
+      dto.suggestedMaxPrice !== undefined
+        ? dto.suggestedMaxPrice
+        : sub.suggestedMaxPrice,
+    );
+
+    let slug = sub.slug;
+    if (dto.slug && dto.slug !== sub.slug) {
+      slug = dto.slug.trim();
+      const existing = await this.repository.findSubcategoryBySlug(slug);
+      if (existing && existing.id !== subId) {
+        throw new ConflictException(
+          `Já existe outra subcategoria registada com o slug "${slug}".`,
+        );
+      }
+    }
+
+    const updated = await this.repository.updateSubcategory(subId, {
+      name: dto.name !== undefined ? dto.name.trim() : undefined,
+      slug,
+      description: dto.description !== undefined ? dto.description.trim() : undefined,
+      icon: dto.icon !== undefined ? dto.icon.trim() : undefined,
+      ...(dto.basePriceAmount !== undefined
+        ? { basePriceAmount: dto.basePriceAmount }
+        : {}),
+      ...(dto.suggestedMinPrice !== undefined
+        ? { suggestedMinPrice: dto.suggestedMinPrice }
+        : {}),
+      ...(dto.suggestedMaxPrice !== undefined
+        ? { suggestedMaxPrice: dto.suggestedMaxPrice }
+        : {}),
+      ...(dto.priceCurrency !== undefined
+        ? { priceCurrency: dto.priceCurrency }
+        : {}),
+      isActive: dto.isActive !== undefined ? dto.isActive : undefined,
+    });
+
+    await this.auditService.log({
+      userId: adminId,
+      action: 'SUBCATEGORY_UPDATED',
+      entity: 'ServiceSubcategory',
+      entityId: subId,
+      details: {
+        previousName: sub.name,
+        newName: updated.name,
+        basePriceAmount: updated.basePriceAmount,
+      },
+      ipAddress,
+    });
+
+    return updated;
+  }
+
+  async deleteSubcategory(
+    subId: string,
+    adminId: string,
+    ipAddress?: string,
+  ): Promise<{ message: string }> {
+    const sub = await this.repository.findSubcategoryById(subId);
+    if (!sub) {
+      throw new NotFoundException('Subcategoria de serviço não encontrada.');
+    }
+
+    await this.repository.deleteSubcategory(subId);
+
+    await this.auditService.log({
+      userId: adminId,
+      action: 'SUBCATEGORY_DELETED',
+      entity: 'ServiceSubcategory',
+      entityId: subId,
+      details: { name: sub.name, slug: sub.slug, categoryId: sub.categoryId },
+      ipAddress,
+    });
+
+    return {
+      message: 'Subcategoria de serviço eliminada com sucesso.',
     };
   }
 }

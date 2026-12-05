@@ -224,5 +224,75 @@ describe('ChatService', () => {
       expect(result.room.id).toBe('room-1');
       expect(result.messages.data).toHaveLength(1);
     });
+
+    it('deve auto-sinalizar mensagens suspeitas de evasão de pagamento e notificar destinatário via push', async () => {
+      const mockNotify = { notifyUser: vi.fn().mockResolvedValue({}) };
+      const svcWithNotify = new ChatService(
+        mockRepository,
+        mockAuditService,
+        mockNotify as any,
+      );
+
+      mockRepository.findRoomById.mockResolvedValue(mockActiveRoom);
+      mockRepository.createMessage.mockResolvedValue({
+        id: 'msg-flag-1',
+        chatRoomId: 'room-1',
+        content: 'Podemos pagar por fora para evitar taxa',
+        isFlagged: true,
+        moderationStatus: 'flagged',
+      });
+
+      const res = await svcWithNotify.sendMessage(
+        'room-1',
+        { content: 'Podemos pagar por fora para evitar taxa' },
+        mockClientUser,
+      );
+
+      expect(res.isFlagged).toBe(true);
+      expect(mockRepository.createMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isFlagged: true,
+          moderationStatus: 'flagged',
+        }),
+      );
+      expect(mockNotify.notifyUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user-provider-1',
+          type: 'chat_message',
+        }),
+      );
+    });
+
+    it('deve permitir denunciar e moderar (remover) mensagem suspeita pelo admin', async () => {
+      mockRepository.findMessageById = vi.fn().mockResolvedValue({
+        id: 'msg-1',
+        chatRoomId: 'room-1',
+        chatRoom: mockActiveRoom,
+      });
+      mockRepository.flagMessage = vi.fn().mockResolvedValue({
+        id: 'msg-1',
+        isFlagged: true,
+        moderationStatus: 'flagged',
+      });
+      mockRepository.moderateMessage = vi.fn().mockResolvedValue({
+        id: 'msg-1',
+        moderationStatus: 'removed',
+        content: '[Mensagem removida pela moderação da plataforma]',
+      });
+
+      const flagged = await service.flagMessage(
+        'msg-1',
+        { reason: 'Linguagem abusiva' },
+        mockClientUser,
+      );
+      expect(flagged.chatMessage.isFlagged).toBe(true);
+
+      const moderated = await service.adminModerateMessage(
+        'msg-1',
+        { decision: 'removed', note: 'Confirmado abuso' },
+        mockAdminUser,
+      );
+      expect(moderated.chatMessage.moderationStatus).toBe('removed');
+    });
   });
 });

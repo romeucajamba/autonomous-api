@@ -155,13 +155,20 @@ export class ChatRepository {
   }
 
   /**
-   * Gravar mensagem enviada no chat
+   * Gravar mensagem enviada no chat (texto ou imagem, com suporte a auto-flagging)
    */
   async createMessage(data: {
     chatRoomId: string;
     senderId: string;
     senderRole: string;
     content: string;
+    messageType?: string;
+    attachmentUrl?: string;
+    isFlagged?: boolean;
+    flagReason?: string;
+    flaggedBy?: string;
+    flaggedAt?: Date;
+    moderationStatus?: string;
   }): Promise<ChatMessage> {
     const [message] = await Promise.all([
       this.prisma.chatMessage.create({
@@ -170,6 +177,13 @@ export class ChatRepository {
           senderId: data.senderId,
           senderRole: data.senderRole,
           content: data.content.trim(),
+          messageType: data.messageType || (data.attachmentUrl ? 'image' : 'text'),
+          attachmentUrl: data.attachmentUrl,
+          isFlagged: data.isFlagged ?? false,
+          flagReason: data.flagReason,
+          flaggedBy: data.flaggedBy,
+          flaggedAt: data.flaggedAt,
+          moderationStatus: data.moderationStatus || (data.isFlagged ? 'flagged' : 'clean'),
         },
       }),
       // Atualiza updatedAt da sala para ordenar conversas mais recentes
@@ -180,6 +194,105 @@ export class ChatRepository {
     ]);
 
     return message;
+  }
+
+  async findMessageById(id: string) {
+    return this.prisma.chatMessage.findUnique({
+      where: { id },
+      include: {
+        chatRoom: {
+          include: {
+            client: { select: { id: true, userId: true, name: true } },
+            provider: { select: { id: true, userId: true, name: true } },
+          },
+        },
+        sender: { select: { id: true, name: true, avatarUrl: true } },
+      },
+    });
+  }
+
+  async flagMessage(
+    id: string,
+    data: { reason: string; flaggedBy: string },
+  ): Promise<ChatMessage> {
+    return this.prisma.chatMessage.update({
+      where: { id },
+      data: {
+        isFlagged: true,
+        flagReason: data.reason,
+        flaggedBy: data.flaggedBy,
+        flaggedAt: new Date(),
+        moderationStatus: 'flagged',
+      },
+    });
+  }
+
+  async moderateMessage(
+    id: string,
+    data: {
+      decision: 'reviewed' | 'removed';
+      moderatedBy: string;
+      note?: string;
+      redactedContent?: string;
+    },
+  ): Promise<ChatMessage> {
+    return this.prisma.chatMessage.update({
+      where: { id },
+      data: {
+        moderationStatus: data.decision,
+        isFlagged: data.decision === 'removed',
+        moderatedBy: data.moderatedBy,
+        moderatedAt: new Date(),
+        moderationNote: data.note,
+        ...(data.redactedContent !== undefined
+          ? { content: data.redactedContent, attachmentUrl: null }
+          : {}),
+      },
+    });
+  }
+
+  /**
+   * Painel Admin: acesso integral a todas as mensagens da plataforma (inclusive salas arquivadas)
+   */
+  async findAllMessagesForAdmin(params: {
+    skip: number;
+    take: number;
+    roomId?: string;
+    isFlagged?: boolean;
+    moderationStatus?: string;
+    search?: string;
+  }) {
+    const where: Prisma.ChatMessageWhereInput = {};
+    if (params.roomId) where.chatRoomId = params.roomId;
+    if (params.isFlagged !== undefined) where.isFlagged = params.isFlagged;
+    if (params.moderationStatus) where.moderationStatus = params.moderationStatus;
+    if (params.search) {
+      where.content = { contains: params.search.trim(), mode: 'insensitive' };
+    }
+
+    const [messages, total] = await Promise.all([
+      this.prisma.chatMessage.findMany({
+        where,
+        skip: params.skip,
+        take: params.take,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          sender: { select: { id: true, name: true, avatarUrl: true, userId: true } },
+          chatRoom: {
+            select: {
+              id: true,
+              requestId: true,
+              status: true,
+              deletedAt: true,
+              request: { select: { id: true, serviceName: true, status: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.chatMessage.count({ where }),
+    ]);
+
+    return { messages, total };
   }
 
   /**

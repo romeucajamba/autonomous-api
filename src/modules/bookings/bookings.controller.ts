@@ -7,22 +7,29 @@ import {
   Param,
   Query,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
   Ip,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiTags,
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
   ApiParam,
+  ApiConsumes,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { BookingsService } from './bookings.service.js';
 import { CreateBookingRequestDto } from './dto/create-booking-request.dto.js';
 import { AutoMatchBookingDto } from './dto/auto-match-booking.dto.js';
 import { UpdateBookingStatusDto } from './dto/update-booking-status.dto.js';
 import { QueryBookingRequestsDto } from './dto/query-booking-requests.dto.js';
+import { CreateQuoteDto } from './dto/create-quote.dto.js';
+import { RescheduleBookingDto } from './dto/reschedule-booking.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/rbac.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
@@ -84,6 +91,7 @@ export class BookingsController {
     return this.bookingsService.getRequestById(id, user);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard)
@@ -113,6 +121,7 @@ export class BookingsController {
     return this.bookingsService.createRequest(dto, user, ip);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('auto-match')
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard)
@@ -140,6 +149,109 @@ export class BookingsController {
     @Ip() ip: string,
   ) {
     return this.bookingsService.autoMatchAndBook(dto, user, ip);
+  }
+
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Post('urgent')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.CLIENT, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Criar pedido de serviço URGENTE / EMERGÊNCIA (matching prioritário)',
+    description:
+      'Prioriza prestadores disponíveis no momento e com resposta rápida, notifica os melhores prestadores elegíveis imediatamente e aplica taxa de urgência.',
+  })
+  async createUrgentRequest(
+    @Body() dto: AutoMatchBookingDto,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.bookingsService.createUrgentRequest(dto, user, ip);
+  }
+
+  @Post(':id/photos')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.CLIENT, Role.ADMIN)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Anexar foto do problema a uma solicitação de serviço (JPEG/PNG/WEBP até 5 MB)',
+  })
+  @ApiParam({ name: 'id', description: 'UUID da solicitação de serviço' })
+  async uploadRequestPhoto(
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.bookingsService.uploadRequestPhoto(id, file, user, ip);
+  }
+
+  @Post(':id/quote')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RolesGuard)
+  @Roles(Role.PROVIDER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Enviar orçamento detalhado para a solicitação (Prestador)',
+    description:
+      'O prestador propõe o valor final e detalhes do trabalho. O cliente recebe notificação e pode confirmar ou recusar.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID da solicitação de serviço' })
+  async createQuote(
+    @Param('id') id: string,
+    @Body() dto: CreateQuoteDto,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.bookingsService.createQuote(id, dto, user, ip);
+  }
+
+  @Patch(':id/confirm-quote')
+  @UseGuards(RolesGuard)
+  @Roles(Role.CLIENT, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Confirmar orçamento do prestador e oficializar o serviço (Cliente)',
+  })
+  @ApiParam({ name: 'id', description: 'UUID da solicitação de serviço' })
+  async confirmQuote(
+    @Param('id') id: string,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.bookingsService.confirmQuote(id, user, ip);
+  }
+
+  @Patch(':id/reject-quote')
+  @UseGuards(RolesGuard)
+  @Roles(Role.CLIENT, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Recusar orçamento proposto pelo prestador (Cliente)',
+  })
+  @ApiParam({ name: 'id', description: 'UUID da solicitação de serviço' })
+  async rejectQuote(
+    @Param('id') id: string,
+    @Body() dto: UpdateBookingStatusDto,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.bookingsService.rejectQuote(id, dto.reason, user, ip);
+  }
+
+  @Patch(':id/reschedule')
+  @ApiOperation({
+    summary: 'Reagendar data e hora de um serviço (Cliente, Prestador ou Admin)',
+    description:
+      'Valida a disponibilidade do prestador no novo horário, atualiza o bloqueio na agenda e reagenda lembretes automáticos.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID da solicitação de serviço' })
+  async rescheduleRequest(
+    @Param('id') id: string,
+    @Body() dto: RescheduleBookingDto,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.bookingsService.rescheduleRequest(id, dto, user, ip);
   }
 
   @Patch(':id/accept')
@@ -201,6 +313,7 @@ export class BookingsController {
     return this.bookingsService.rejectRequest(id, dto.reason, user, ip);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 300000 } })
   @Patch(':id/cancel')
   @ApiOperation({
     summary: 'Cancelar solicitação de serviço (Cliente ou Admin)',

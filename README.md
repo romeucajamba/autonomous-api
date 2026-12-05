@@ -277,9 +277,11 @@ pnpm exec prisma studio
 | `pnpm run start:dev` | Arranca a API em modo watch |
 | `pnpm run build` | Compila o projecto para `dist/` |
 | `pnpm run start:prod` | Arranca a API a partir do build |
-| `pnpm run lint` | Corre o ESLint |
+| `pnpm run lint` | Corre o Oxlint (`--type-aware`) em `src/` e `test/` |
 | `pnpm run format` | Formata o código com Prettier |
-| `pnpm run test` | Corre os testes unitários |
+| `pnpm run test` | Corre os testes unitários (`src/**/*.spec.ts`) |
+| `pnpm run test:integration` | Corre os testes de integração dos fluxos críticos (`test/integration/`) |
+| `pnpm run test:all` | Corre toda a suite de testes (unitários + integração) |
 | `pnpm run test:e2e` | Corre os testes end-to-end |
 | `pnpm run test:cov` | Corre os testes com relatório de cobertura |
 
@@ -376,8 +378,12 @@ Práticas obrigatórias em todo o projecto:
 
 ## Recursos adicionais
 
-- Backlog completo de funcionalidades e respectiva complexidade: *(ligação para o documento do backlog)*
-- Diagrama de arquitectura em camadas: ver secção [Arquitectura](#arquitectura)
-- Documentação interactiva da API: `/api/docs` (Swagger), disponível em cada ambiente
+- **Documentação de Arquitectura**: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
+- **Registos de Decisões Técnicas (ADRs)**: [docs/ADR.md](./docs/ADR.md)
+- **Guia de Onboarding para Novos Developers**: [docs/ONBOARDING.md](./docs/ONBOARDING.md)
+- **Documentação Interativa da API (Swagger / OpenAPI 3.0)**:
+  - UI: `/api/docs`
+  - Spec JSON: `/api/docs-json`
+  - Spec YAML: `/api/docs-yaml`
 
 ---

@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsString, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, Length, MinLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class ResetPasswordDto {
@@ -9,6 +9,17 @@ export class ResetPasswordDto {
   @IsEmail({}, { message: 'O endereço de email fornecido é inválido.' })
   @IsNotEmpty({ message: 'O endereço de email é obrigatório.' })
   email!: string;
+
+  @ApiProperty({
+    example: '482910',
+    description: 'Código OTP de 6 dígitos enviado por SMS após solicitar /auth/forgot-password',
+    minLength: 6,
+    maxLength: 6,
+  })
+  @IsString({ message: 'O código de verificação deve ser um texto válido.' })
+  @IsNotEmpty({ message: 'O código de verificação OTP é obrigatório.' })
+  @Length(6, 6, { message: 'O código de verificação deve conter exatamente 6 dígitos.' })
+  code!: string;
 
   @ApiProperty({
     example: 'NovaSenhaSegura2026#',

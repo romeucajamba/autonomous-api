@@ -25,9 +25,12 @@ import { AdminCreateUserDto } from './dto/admin-create-user.dto.js';
 import { AdminUpdateUserDto } from './dto/admin-update-user.dto.js';
 import { AdminUpdateUserStatusDto } from './dto/admin-update-user-status.dto.js';
 import { AdminActionReasonDto } from './dto/admin-action-reason.dto.js';
+import { UpdateAdminLevelDto } from './dto/update-admin-level.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/rbac.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
+import { RequirePermission } from '../../common/decorators/require-permission.decorator.js';
+import { Permission } from '../../common/types/permission.enum.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Role } from '../../generated/prisma/client.js';
 import type { JwtPayload } from '../../common/types/jwt-payload.type.js';
@@ -36,7 +39,8 @@ import type { JwtPayload } from '../../common/types/jwt-payload.type.js';
 @ApiBearerAuth('JWT-auth')
 @Controller('admin/users')
 @UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.ADMIN)
+@Roles(Role.ADMIN, Role.SUPPORT)
+@RequirePermission(Permission.MANAGE_USERS)
 export class AdminUsersController {
   constructor(private readonly adminUsersService: AdminUsersService) {}
 
@@ -60,6 +64,16 @@ export class AdminUsersController {
   })
   async listUsers(@Query() query: AdminQueryUsersDto) {
     return this.adminUsersService.listUsers(query);
+  }
+
+  @Get('permissions/matrix')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.SUPPORT, Role.FINANCIAL)
+  @RequirePermission(Permission.VIEW_AUDIT_LOGS)
+  @ApiOperation({
+    summary: 'Consultar matriz de permissões por nível administrativo (Super Admin, Admin, Suporte, Financeiro)',
+  })
+  getPermissionsMatrix() {
+    return this.adminUsersService.getPermissionsMatrix();
   }
 
   @Get(':id')
@@ -295,8 +309,47 @@ export class AdminUsersController {
     return this.adminUsersService.suspendUser(id, dto.reason, admin, ip);
   }
 
+  @Post(':id/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Verificar e ativar conta de utilizador manualmente (Admin / Suporte)',
+  })
+  @ApiParam({ name: 'id', description: 'ID único (UUID) do utilizador' })
+  async verifyUser(
+    @Param('id') id: string,
+    @Body() dto: AdminActionReasonDto,
+    @CurrentUser() admin: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.adminUsersService.verifyUser(id, dto.reason, admin, ip);
+  }
+
+  @Patch(':id/admin-level')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @RequirePermission(Permission.MANAGE_ADMINS)
+  @ApiOperation({
+    summary: 'Definir nível administrativo do utilizador (SUPER_ADMIN, ADMIN, SUPPORT, FINANCIAL)',
+  })
+  @ApiParam({ name: 'id', description: 'ID único (UUID) do utilizador' })
+  async updateAdminLevel(
+    @Param('id') id: string,
+    @Body() dto: UpdateAdminLevelDto,
+    @CurrentUser() admin: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.adminUsersService.updateAdminLevel(
+      id,
+      dto.role,
+      dto.reason,
+      admin,
+      ip,
+    );
+  }
+
   @Delete(':id')
   @HttpCode(HttpStatus.OK)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @RequirePermission(Permission.MANAGE_ADMINS)
   @ApiOperation({
     summary: 'Eliminar conta de utilizador do sistema',
     description:

@@ -1,12 +1,15 @@
 import {
   IsBoolean,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   MaxLength,
+  Min,
   MinLength,
   Matches,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateCategoryDto {
@@ -48,6 +51,49 @@ export class CreateCategoryDto {
   @IsString()
   @MaxLength(50, { message: 'O identificador do ícone não pode exceder 50 caracteres.' })
   icon?: string;
+
+  @ApiPropertyOptional({
+    example: 15000,
+    description: 'Preço base/sugerido de referência para esta categoria (opcional, em AOA)',
+    minimum: 0,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'O preço base deve ser um número inteiro.' })
+  @Min(0, { message: 'O preço base não pode ser negativo.' })
+  basePriceAmount?: number;
+
+  @ApiPropertyOptional({
+    example: 10000,
+    description: 'Preço mínimo sugerido de referência (opcional, em AOA)',
+    minimum: 0,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  suggestedMinPrice?: number;
+
+  @ApiPropertyOptional({
+    example: 35000,
+    description: 'Preço máximo sugerido de referência (opcional, em AOA)',
+    minimum: 0,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  suggestedMaxPrice?: number;
+
+  @ApiPropertyOptional({
+    example: 'AOA',
+    description: 'Moeda dos preços de referência (padrão: AOA)',
+    default: 'AOA',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  priceCurrency?: string = 'AOA';
 
   @ApiPropertyOptional({
     example: true,

@@ -69,4 +69,13 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       return false;
     }
   }
+
+  async pingWithLatency(): Promise<{ healthy: boolean; latencyMs: number }> {
+    const start = Date.now();
+    const healthy = await this.isHealthy();
+    return {
+      healthy,
+      latencyMs: Date.now() - start,
+    };
+  }
 }

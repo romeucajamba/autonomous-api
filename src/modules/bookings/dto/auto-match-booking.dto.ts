@@ -1,8 +1,12 @@
 import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  Max,
   Min,
   MaxLength,
   MinLength,
@@ -66,4 +70,52 @@ export class AutoMatchBookingDto {
   @IsInt()
   @Min(0)
   maxBudget?: number;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Indica pedido de emergência/urgente (matching prioritário e notificação imediata)',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  isUrgent?: boolean = false;
+
+  @ApiPropertyOptional({
+    example: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
+    description: 'UUID ou slug da categoria de serviço (opcional)',
+  })
+  @IsOptional()
+  @IsString()
+  categoryId?: string;
+
+  @ApiPropertyOptional({
+    example: '7fa85f64-5717-4562-b3fc-2c963f66afa9',
+    description: 'UUID da subcategoria de serviço (opcional)',
+  })
+  @IsOptional()
+  @IsString()
+  subcategoryId?: string;
+
+  @ApiPropertyOptional({
+    example: ['https://cdn.autonomous.ao/uploads/requests/photo1.jpg'],
+    description: 'Fotos do problema enviadas pelo cliente',
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  photos?: string[];
+
+  @ApiPropertyOptional({
+    example: 60,
+    description: 'Duração estimada em minutos',
+    default: 60,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(15)
+  @Max(1440)
+  durationMinutes?: number = 60;
 }

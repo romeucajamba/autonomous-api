@@ -23,6 +23,8 @@ import { ServiceCategoryService } from './service-category.service.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
 import { QueryCategoryDto } from './dto/query-category.dto.js';
+import { CreateSubcategoryDto } from './dto/create-subcategory.dto.js';
+import { UpdateSubcategoryDto } from './dto/update-subcategory.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/rbac.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
@@ -58,6 +60,79 @@ export class ServiceCategoryController {
     return this.serviceCategoryService.listCategories(query, user.role);
   }
 
+  // --- Subcategorias (colocadas antes de :idOrSlug para evitar conflito de rota) ---
+
+  @Patch('subcategories/:subId')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Atualizar subcategoria/serviço específico (Exclusivo Administrador)',
+  })
+  @ApiParam({ name: 'subId', description: 'UUID da subcategoria' })
+  async updateSubcategory(
+    @Param('subId') subId: string,
+    @Body() dto: UpdateSubcategoryDto,
+    @CurrentUser('sub') adminId: string,
+    @Ip() ip: string,
+  ) {
+    return this.serviceCategoryService.updateSubcategory(subId, dto, adminId, ip);
+  }
+
+  @Delete('subcategories/:subId')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Eliminar subcategoria/serviço específico (Exclusivo Administrador)',
+  })
+  @ApiParam({ name: 'subId', description: 'UUID da subcategoria' })
+  async deleteSubcategory(
+    @Param('subId') subId: string,
+    @CurrentUser('sub') adminId: string,
+    @Ip() ip: string,
+  ) {
+    return this.serviceCategoryService.deleteSubcategory(subId, adminId, ip);
+  }
+
+  @Get(':categoryIdOrSlug/subcategories')
+  @ApiOperation({
+    summary: 'Listar subcategorias/serviços específicos de uma categoria',
+  })
+  @ApiParam({ name: 'categoryIdOrSlug', description: 'UUID ou slug da categoria pai' })
+  async listSubcategories(
+    @Param('categoryIdOrSlug') categoryIdOrSlug: string,
+    @Query('search') search: string | undefined,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.serviceCategoryService.listSubcategories(
+      categoryIdOrSlug,
+      search,
+      user.role,
+    );
+  }
+
+  @Post(':categoryIdOrSlug/subcategories')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Criar subcategoria/serviço específico dentro de uma categoria (Admin)',
+  })
+  @ApiParam({ name: 'categoryIdOrSlug', description: 'UUID ou slug da categoria pai' })
+  async createSubcategory(
+    @Param('categoryIdOrSlug') categoryIdOrSlug: string,
+    @Body() dto: CreateSubcategoryDto,
+    @CurrentUser('sub') adminId: string,
+    @Ip() ip: string,
+  ) {
+    return this.serviceCategoryService.createSubcategory(
+      categoryIdOrSlug,
+      dto,
+      adminId,
+      ip,
+    );
+  }
+
   @Get(':idOrSlug')
   @ApiOperation({
     summary: 'Consultar detalhes de uma categoria por ID ou Slug',
@@ -77,8 +152,11 @@ export class ServiceCategoryController {
     status: 404,
     description: 'Categoria de serviço não encontrada.',
   })
-  async getByIdOrSlug(@Param('idOrSlug') idOrSlug: string) {
-    return this.serviceCategoryService.getByIdOrSlug(idOrSlug);
+  async getByIdOrSlug(
+    @Param('idOrSlug') idOrSlug: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.serviceCategoryService.getByIdOrSlug(idOrSlug, user.role);
   }
 
   @Post()

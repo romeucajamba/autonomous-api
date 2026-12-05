@@ -1,5 +1,33 @@
-import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import dotenv from 'dotenv';
 import { z } from 'zod';
+
+/**
+ * Estratégia Multi-Ambiente (dev, test, staging, production):
+ * Carrega os ficheiros .env por ordem de precedência sem sobrescrever variáveis
+ * já injectadas pelo sistema operativo / Docker / Coolify.
+ */
+export function getEnvFilePaths(nodeEnv = process.env.NODE_ENV || 'development'): string[] {
+  return [
+    `.env.${nodeEnv}.local`,
+    `.env.${nodeEnv}`,
+    '.env.local',
+    '.env',
+  ];
+}
+
+function loadEnvironmentFiles(): void {
+  const cwd = process.cwd();
+  for (const relativeFile of getEnvFilePaths()) {
+    const fullPath = path.resolve(cwd, relativeFile);
+    if (fs.existsSync(fullPath)) {
+      dotenv.config({ path: fullPath, override: false });
+    }
+  }
+}
+
+loadEnvironmentFiles();
 
 /**
  * Utilitário de parsing booleano resiliente para variáveis de ambiente textuais
@@ -20,67 +48,136 @@ const booleanSchema = (defaultValue = true) =>
 /**
  * Schema Zod completo para validação, coerção e tipagem das variáveis de ambiente do Autonomous API
  */
-export const envSchema = z.object({
-  // 1. Aplicação & Servidor
-  NODE_ENV: z
-    .enum(['development', 'test', 'staging', 'production'])
-    .default('development'),
-  PORT: z.coerce.number().int().positive().default(3000),
-  APP_NAME: z.string().min(1).default('autonomous-api'),
-  APP_URL: z.string().default('http://localhost:3000'),
-  API_PREFIX: z.string().default('api'),
+export const envSchema = z
+  .object({
+    // 1. Aplicação & Servidor
+    NODE_ENV: z
+      .enum(['development', 'test', 'staging', 'production'])
+      .default('development'),
+    PORT: z.coerce.number().int().positive().default(3000),
+    APP_NAME: z.string().min(1).default('autonomous-api'),
+    APP_URL: z.string().default('http://localhost:3000'),
+    API_PREFIX: z.string().default('api'),
+    TRUST_PROXY: booleanSchema(true),
 
-  // 2. Base de Dados (PostgreSQL 18 & Prisma 7)
-  DATABASE_URL: z
-    .string()
-    .min(1, 'A variável DATABASE_URL é obrigatória para conexão à base de dados PostgreSQL.'),
+    // 2. Base de Dados (PostgreSQL 18 & Prisma 7)
+    DATABASE_URL: z
+      .string()
+      .min(1, 'A variável DATABASE_URL é obrigatória para conexão à base de dados PostgreSQL.'),
 
-  // 3. Cache & Filas (Redis 7 & BullMQ)
-  REDIS_URL: z
-    .string()
-    .min(1, 'A variável REDIS_URL é obrigatória para conexão ao Redis.'),
+    // 3. Cache & Filas (Redis 7 & BullMQ)
+    REDIS_URL: z
+      .string()
+      .min(1, 'A variável REDIS_URL é obrigatória para conexão ao Redis.'),
+    REDIS_KEY_PREFIX: z.string().default('autonomous:'),
+    CACHE_DEFAULT_TTL: z.coerce.number().int().positive().default(300),
 
-  // 4. Autenticação & Segurança (JWT)
-  JWT_SECRET: z
-    .string()
-    .min(
-      32,
-      'A variável JWT_SECRET deve possuir no mínimo 32 caracteres para garantir segurança criptográfica.',
-    ),
-  JWT_ACCESS_EXPIRATION: z.string().default('15m'),
-  JWT_REFRESH_EXPIRATION: z.string().default('7d'),
+    // 4. Autenticação & Segurança (JWT + Token/Hash de Acesso Global da API)
+    JWT_SECRET: z
+      .string()
+      .min(
+        32,
+        'A variável JWT_SECRET deve possuir no mínimo 32 caracteres para garantir segurança criptográfica.',
+      ),
+    JWT_ACCESS_EXPIRATION: z.string().default('15m'),
+    JWT_REFRESH_EXPIRATION: z.string().default('7d'),
+    API_ACCESS_TOKEN: z.string().optional().default(''),
+    API_ACCESS_GUARD_ENABLED: booleanSchema(true),
 
-  // 5. CORS & Rate Limiting
-  CORS_ORIGIN: z
-    .string()
-    .default('http://localhost:3000,http://localhost:5173,http://localhost:8080,capacitor://localhost'),
-  THROTTLE_TTL: z.coerce.number().int().positive().default(60),
-  THROTTLE_LIMIT: z.coerce.number().int().positive().default(100),
+    // 5. CORS & Rate Limiting
+    CORS_ORIGIN: z.string().default('*'),
+    CORS_ALLOW_ALL: booleanSchema(true),
+    THROTTLE_TTL: z.coerce.number().int().positive().default(60),
+    THROTTLE_LIMIT: z.coerce.number().int().positive().default(100),
 
-  // 6. Proxy, Uploads & Migrações
-  HTTP_PORT: z.coerce.number().int().positive().default(80),
-  CLIENT_MAX_BODY_SIZE: z.string().default('50M'),
-  RUN_MIGRATIONS: booleanSchema(true),
+    // 6. Logging Estruturado
+    LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+    LOG_FORMAT: z.enum(['json', 'pretty']).optional(),
 
-  // 7. Documentação OpenAPI (Swagger)
-  SWAGGER_ENABLED: booleanSchema(true),
-  SWAGGER_PATH: z.string().default('api/docs'),
+    // 7. Proxy, Uploads & Migrações
+    HTTP_PORT: z.coerce.number().int().positive().default(80),
+    CLIENT_MAX_BODY_SIZE: z.string().default('50M'),
+    RUN_MIGRATIONS: booleanSchema(true),
 
-  // 8. Paginação
-  PAGINATION_DEFAULT_LIMIT: z.coerce.number().int().positive().default(20),
-  PAGINATION_MAX_LIMIT: z.coerce.number().int().positive().default(100),
+    // 8. Documentação OpenAPI (Swagger)
+    SWAGGER_ENABLED: booleanSchema(true),
+    SWAGGER_PATH: z.string().default('api/docs'),
 
-  // 9. Observabilidade & Métricas
-  OBSERVE_APP_KEY: z.string().default('autonomous-key'),
-  OBSERVE_APP_SECRET: z.string().default('autonomous-secret'),
+    // 9. Paginação
+    PAGINATION_DEFAULT_LIMIT: z.coerce.number().int().positive().default(20),
+    PAGINATION_MAX_LIMIT: z.coerce.number().int().positive().default(100),
 
-  // 10. Gateway de SMS Ombala (Angola)
-  OMBALA_BASE_URL: z.string().url(),
-  OMBALA_API_TOKEN: z.string(),
-  OMBALA_FROM: z.string(),
-});
+    // 10. Observabilidade & Métricas
+    OBSERVE_APP_KEY: z.string().default('autonomous-key'),
+    OBSERVE_APP_SECRET: z.string().default('autonomous-secret'),
 
-export type Env = z.infer<typeof envSchema>;
+    // 11. Gateway de SMS Ombala (Angola)
+    OMBALA_BASE_URL: z.string().url(),
+    OMBALA_API_TOKEN: z.string().min(1, 'A variável OMBALA_API_TOKEN é obrigatória.'),
+    OMBALA_FROM: z.string().min(1, 'A variável OMBALA_FROM é obrigatória.'),
+
+    // 12. Email OTP, Login Social (Google), Uploads & Verificação Externa
+    EMAIL_PROVIDER_URL: z.string().optional().default(''),
+    EMAIL_PROVIDER_API_KEY: z.string().optional().default(''),
+    EMAIL_FROM: z.string().optional().default('noreply@autonomous.ao'),
+    GOOGLE_CLIENT_ID: z.string().optional().default(''),
+    UPLOADS_DIR: z.string().optional().default('uploads'),
+    VERIFICATION_PROVIDER_URL: z.string().optional().default(''),
+    VERIFICATION_PROVIDER_API_KEY: z.string().optional().default(''),
+    VERIFICATION_PROVIDER_NAME: z.string().optional().default('manual_review'),
+
+    // 13. Gateway de Pagamento (GPAY / Externo), Push & Limites de Saque
+    GPAY_API_URL: z.string().optional().default(''),
+    GPAY_API_KEY: z.string().optional().default(''),
+    GPAY_MERCHANT_ID: z.string().optional().default(''),
+    GPAY_WEBHOOK_SECRET: z.string().optional().default('gpay-dev-webhook-secret'),
+    PUSH_PROVIDER_URL: z.string().optional().default(''),
+    PUSH_PROVIDER_API_KEY: z.string().optional().default(''),
+    WITHDRAWAL_AUTO_APPROVE_MAX: z.coerce.number().int().nonnegative().default(50000),
+    WITHDRAWAL_DAILY_LIMIT: z.coerce.number().int().positive().default(500000),
+    WITHDRAWAL_MONTHLY_LIMIT: z.coerce.number().int().positive().default(3000000),
+    TOPUP_SINGLE_MAX: z.coerce.number().int().positive().default(500000),
+    TOPUP_DAILY_LIMIT: z.coerce.number().int().positive().default(1000000),
+    TOPUP_MONTHLY_LIMIT: z.coerce.number().int().positive().default(5000000),
+
+    // 14. Segurança, Antifraude, Criptografia & Retenção Legal de Dados
+    DATA_ENCRYPTION_KEY: z.string().optional().default(''),
+    REQUIRE_IDENTITY_DOC_ON_REGISTER: booleanSchema(false),
+    MAX_REQUESTS_PER_HOUR: z.coerce.number().int().positive().default(5),
+    MAX_REQUESTS_PER_DAY: z.coerce.number().int().positive().default(15),
+    MAX_CANCELLATIONS_24H: z.coerce.number().int().positive().default(3),
+    MAX_CANCELLATIONS_7D: z.coerce.number().int().positive().default(5),
+    DATA_RETENTION_CHAT_DAYS: z.coerce.number().int().positive().default(90),
+    DATA_RETENTION_NOTIFICATIONS_DAYS: z.coerce.number().int().positive().default(180),
+    DATA_RETENTION_SIGNALS_DAYS: z.coerce.number().int().positive().default(365),
+    DATA_RETENTION_FINANCIAL_YEARS: z.coerce.number().int().positive().default(5),
+  })
+  .superRefine((data, ctx) => {
+    if (data.API_ACCESS_TOKEN && data.API_ACCESS_TOKEN.trim().length < 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['API_ACCESS_TOKEN'],
+        message:
+          'A variável API_ACCESS_TOKEN deve possuir no mínimo 32 caracteres (recomendado >= 64 caracteres aleatórios) para garantir segurança forte.',
+      });
+    }
+
+    if (data.NODE_ENV === 'production' && !data.CORS_ALLOW_ALL) {
+      const origins = data.CORS_ORIGIN.split(',').map((o) => o.trim());
+      if (origins.includes('*')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CORS_ORIGIN'],
+          message:
+            'CORS_ORIGIN não pode conter wildcard (*) em ambiente de produção quando CORS_ALLOW_ALL=false. Liste explicitamente os domínios permitidos.',
+        });
+      }
+    }
+  });
+
+export type Env = z.infer<typeof envSchema> & {
+  LOG_FORMAT: 'json' | 'pretty';
+};
 
 /**
  * Função de validação estrita com relatório claro de erros de inicialização
@@ -104,7 +201,16 @@ export function validateEnv(config: Record<string, unknown> = process.env): Env 
     throw new Error(formattedError);
   }
 
-  return result.data;
+  const resolvedLogFormat: 'json' | 'pretty' =
+    result.data.LOG_FORMAT ||
+    (result.data.NODE_ENV === 'production' || result.data.NODE_ENV === 'staging'
+      ? 'json'
+      : 'pretty');
+
+  return {
+    ...result.data,
+    LOG_FORMAT: resolvedLogFormat,
+  };
 }
 
 /**
@@ -113,6 +219,9 @@ export function validateEnv(config: Record<string, unknown> = process.env): Env 
 export const env: Env & {
   ENVIRONMENT: Env['NODE_ENV'];
   CORS_ORIGINS: Env['CORS_ORIGIN'];
+  IS_PRODUCTION: boolean;
+  IS_STAGING: boolean;
+  IS_DEVELOPMENT: boolean;
 } = (() => {
   const parsed = validateEnv(process.env);
   return {
@@ -122,6 +231,15 @@ export const env: Env & {
     },
     get CORS_ORIGINS() {
       return parsed.CORS_ORIGIN;
+    },
+    get IS_PRODUCTION() {
+      return parsed.NODE_ENV === 'production';
+    },
+    get IS_STAGING() {
+      return parsed.NODE_ENV === 'staging';
+    },
+    get IS_DEVELOPMENT() {
+      return parsed.NODE_ENV === 'development';
     },
   };
 })();

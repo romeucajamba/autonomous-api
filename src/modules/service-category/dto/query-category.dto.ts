@@ -25,6 +25,38 @@ export class QueryCategoryDto {
   isActive?: boolean;
 
   @ApiPropertyOptional({
+    description: 'Filtrar categorias com preço base mínimo (AOA)',
+    minimum: 0,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  minPrice?: number;
+
+  @ApiPropertyOptional({
+    description: 'Filtrar categorias com preço base máximo (AOA)',
+    minimum: 0,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  maxPrice?: number;
+
+  @ApiPropertyOptional({
+    description: 'Incluir subcategorias na listagem',
+    default: true,
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'false' || value === false) return false;
+    return true;
+  })
+  @IsBoolean()
+  includeSubcategories?: boolean = true;
+
+  @ApiPropertyOptional({
     description: 'Página da listagem',
     default: 1,
     minimum: 1,

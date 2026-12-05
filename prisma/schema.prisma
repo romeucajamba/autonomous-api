@@ -18,7 +18,9 @@ datasource db {
 enum Role {
   CLIENT
   PROVIDER
+  SUPER_ADMIN
   ADMIN
+  SUPPORT
   FINANCIAL
 }
 
@@ -34,23 +36,47 @@ enum UserStatus {
 // ------------------------------------------------------------------------------
 
 model User {
-  id           String     @id @default(uuid())
-  email        String     @unique
-  passwordHash String     @map("password_hash")
-  name         String
-  phone        String?
-  role         Role       @default(CLIENT)
-  status       UserStatus @default(ACTIVE)
+  id               String     @id @default(uuid())
+  email            String     @unique
+  passwordHash     String     @map("password_hash")
+  name             String
+  phone            String?
+  role             Role       @default(CLIENT)
+  status           UserStatus @default(ACTIVE)
+  twoFactorEnabled Boolean    @default(false) @map("two_factor_enabled")
+  twoFactorMethod  String?    @map("two_factor_method") // 'sms' | 'totp'
+  twoFactorSecret  String?    @map("two_factor_secret")
+  googleId         String?    @unique @map("google_id")
+  accountType      String     @default("individual") @map("account_type") // 'individual' | 'company'
+  identityDocType  String?    @map("identity_doc_type") // 'BI' | 'NIF'
+  identityDocEncrypted String? @map("identity_doc_encrypted")
+  identityDocHash  String?    @unique @map("identity_doc_hash")
+  identityDocMasked String?   @map("identity_doc_masked")
+  deletedAt        DateTime?  @map("deleted_at")
 
-  profile   Profile?
-  auditLogs AuditLog[]
-  cards     Card[]
+  profile              Profile?
+  auditLogs            AuditLog[]
+  cards                Card[]
+  addresses            UserAddress[]
+  notifications        Notification[]
+  deviceTokens         DeviceToken[]
+  sentTransfers        WalletTransfer[]      @relation("SentWalletTransfers")
+  receivedTransfers    WalletTransfer[]      @relation("ReceivedWalletTransfers")
+  couponRedemptions    CouponRedemption[]
+  cardTransactions     CardTransaction[]
+  cardTopups           CardTopup[]
+  openedDisputes       Dispute[]             @relation("OpenedDisputes")
+  deviceSignals        DeviceSessionSignal[]
+  fraudAlerts          FraudAlert[]
+  dataDeletionRequests DataDeletionRequest[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([email])
+  @@index([phone])
   @@index([role])
+  @@index([deletedAt])
   @@map("users")
 }
 
@@ -65,38 +91,72 @@ model Profile {
   role                String    @default("client") // 'client' | 'professional' | 'admin'
   name                String
   phone               String?
+  address             String?
   avatarUrl           String?   @map("avatar_url")
   gender              String?
   birthDate           DateTime? @map("birth_date") @db.Date
-  workArea            String?   @map("work_area")
-  autoAcceptMessage   String?   @map("auto_accept_message")
-  bio                 String?
-  workDescription     String?   @map("work_description")
-  experienceTime      String?   @map("experience_time") // 'lt1' | '2' | '3plus'
-  availability        Json? // { days:[1..7], start:'08:00', end:'20:00' }
-  onboardingCompleted Boolean   @default(false) @map("onboarding_completed")
-  stripeAccountId     String?   @map("stripe_account_id")
-  approvalStatus      String    @default("approved") @map("approval_status") // 'approved' | 'pending' | 'rejected'
-  approvalNote        String?   @map("approval_note")
-  approvalRequestedAt DateTime? @map("approval_requested_at")
-  approvalReviewedAt  DateTime? @map("approval_reviewed_at")
+  workArea              String?   @map("work_area")
+  specialties           String[]  @default([])
+  serviceProvince       String?   @map("service_province")
+  serviceMunicipalities String[]  @default([]) @map("service_municipalities")
+  serviceRadiusKm       Int?      @map("service_radius_km")
+  baseLatitude          Float?    @map("base_latitude")
+  baseLongitude         Float?    @map("base_longitude")
+  autoAcceptMessage     String?   @map("auto_accept_message")
+  bio                   String?
+  workDescription       String?   @map("work_description")
+  experienceTime        String?   @map("experience_time") // 'lt1' | '2' | '3plus'
+  availability          Json? // { days:[1..7], start:'08:00', end:'20:00', timezone:'Africa/Luanda' }
+  isAvailableNow        Boolean   @default(true) @map("is_available_now")
+  maxConcurrentBookings Int       @default(1) @map("max_concurrent_bookings")
+  onboardingCompleted   Boolean   @default(false) @map("onboarding_completed")
+  stripeAccountId       String?   @map("stripe_account_id")
+  approvalStatus        String    @default("approved") @map("approval_status") // 'approved' | 'pending' | 'rejected'
+  approvalNote          String?   @map("approval_note")
+  approvalRequestedAt   DateTime? @map("approval_requested_at")
+  approvalReviewedAt    DateTime? @map("approval_reviewed_at")
 
-  posts        ProviderPost[]
-  certificates ProviderCertificate[]
-  catalogItems ProviderCatalog[]
-  withdrawals  Withdrawal[]
+  // Reputação algorítmica do cliente (atualizada automaticamente a cada conclusão/cancelamento)
+  clientReputationScore   Float  @default(5.0) @map("client_reputation_score")
+  clientCompletedCount    Int    @default(0) @map("client_completed_count")
+  clientCancellationCount Int    @default(0) @map("client_cancellation_count")
+  clientCancellationRate  Float  @default(0) @map("client_cancellation_rate")
+  clientReputationTier    String @default("EXCELENTE") @map("client_reputation_tier") // 'EXCELENTE' | 'BOM' | 'REGULAR' | 'RISCO'
 
-  clientRequests        Request[]      @relation("ClientRequests")
-  providerRequests      Request[]      @relation("ProviderRequests")
-  clientPayments        Payment[]      @relation("ClientPayments")
-  providerPayments      Payment[]      @relation("ProviderPayments")
-  reviewsGiven          Review[]       @relation("ClientReviews")
-  reviewsReceived       Review[]       @relation("ProviderReviews")
-  clientReviewsGiven    ClientReview[] @relation("ProviderClientReviews")
-  clientReviewsReceived ClientReview[] @relation("ClientReceivedReviews")
-  clientChatRooms       ChatRoom[]     @relation("ClientChatRooms")
-  providerChatRooms     ChatRoom[]     @relation("ProviderChatRooms")
+  // Dados bancários / saque padrão do prestador
+  defaultBankName      String? @map("default_bank_name")
+  defaultIban          String? @map("default_iban")
+  defaultAccountHolder String? @map("default_account_holder")
+  defaultPayoutPhone   String? @map("default_payout_phone")
+
+  posts         ProviderPost[]
+  certificates  ProviderCertificate[]
+  catalogItems  ProviderCatalog[]
+  categories    ProviderServiceCategory[]
+  verifications ProviderVerification[]
+  badges        ProviderBadge[]
+  withdrawals   Withdrawal[]
+  scheduleSlots ProviderScheduleSlot[]
+
+  clientRequests        Request[]          @relation("ClientRequests")
+  providerRequests      Request[]          @relation("ProviderRequests")
+  clientPayments        Payment[]          @relation("ClientPayments")
+  providerPayments      Payment[]          @relation("ProviderPayments")
+  clientInvoices        Invoice[]          @relation("ClientInvoices")
+  providerInvoices      Invoice[]          @relation("ProviderInvoices")
+  clientDisputes        Dispute[]          @relation("ClientDisputes")
+  providerDisputes      Dispute[]          @relation("ProviderDisputes")
+  clientRefunds         Refund[]           @relation("ClientRefunds")
+  providerRefunds       Refund[]           @relation("ProviderRefunds")
+  reviewsGiven          Review[]           @relation("ClientReviews")
+  reviewsReceived       Review[]           @relation("ProviderReviews")
+  clientReviewsGiven    ClientReview[]     @relation("ProviderClientReviews")
+  clientReviewsReceived ClientReview[]     @relation("ClientReceivedReviews")
+  clientChatRooms       ChatRoom[]         @relation("ClientChatRooms")
+  providerChatRooms     ChatRoom[]         @relation("ProviderChatRooms")
   chatMessages          ChatMessage[]
+  favoriteProviders     FavoriteProvider[] @relation("ClientFavorites")
+  favoritedByClients    FavoriteProvider[] @relation("ProviderFavoritedBy")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
@@ -127,16 +187,70 @@ model ProviderPost {
 }
 
 model ProviderCertificate {
-  id         String  @id @default(uuid())
-  providerId String  @map("provider_id")
-  provider   Profile @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  name       String?
-  fileUrl    String  @map("file_url")
+  id           String  @id @default(uuid())
+  providerId   String  @map("provider_id")
+  provider     Profile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  name         String?
+  documentType String  @default("certificate") @map("document_type") // 'certificate' | 'identity' | 'license' | 'criminal_record'
+  fileUrl      String  @map("file_url")
 
   createdAt DateTime @default(now()) @map("created_at")
 
   @@index([providerId, createdAt(sort: Desc)])
   @@map("provider_certificates")
+}
+
+model ProviderServiceCategory {
+  id         String          @id @default(uuid())
+  providerId String          @map("provider_id")
+  provider   Profile         @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  categoryId String          @map("category_id")
+  category   ServiceCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([providerId, categoryId])
+  @@index([providerId])
+  @@index([categoryId])
+  @@map("provider_service_categories")
+}
+
+model ProviderVerification {
+  id               String    @id @default(uuid())
+  providerId       String    @map("provider_id")
+  provider         Profile   @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  verificationType String    @map("verification_type") // 'identity_document' | 'criminal_record' | 'professional_license'
+  documentNumber   String?   @map("document_number")
+  documentUrl      String    @map("document_url")
+  status           String    @default("pending") // 'pending' | 'in_review' | 'verified' | 'rejected'
+  externalProvider String?   @map("external_provider")
+  externalRef      String?   @map("external_ref")
+  externalResult   Json?     @map("external_result")
+  reviewNote       String?   @map("review_note")
+  reviewedBy       String?   @map("reviewed_by")
+  verifiedAt       DateTime? @map("verified_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([providerId, status])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("provider_verifications")
+}
+
+model ProviderBadge {
+  id         String   @id @default(uuid())
+  providerId String   @map("provider_id")
+  provider   Profile  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  code       String // 'VERIFIED' | 'TOP_PROVIDER' | 'FAST_RESPONDER' | 'EXPERIENCED' | 'HIGHLY_RECOMMENDED' | 'TRUSTED_FAVORITE'
+  label      String
+  description String?
+  awardedAt  DateTime @default(now()) @map("awarded_at")
+
+  @@unique([providerId, code])
+  @@index([providerId])
+  @@index([code])
+  @@map("provider_badges")
 }
 
 model ProviderCatalog {
@@ -191,12 +305,34 @@ model Request {
   provider          Profile @relation("ProviderRequests", fields: [providerId], references: [id], onDelete: Cascade)
   providerName      String  @map("provider_name")
   providerAvatarUrl String? @map("provider_avatar_url")
-  serviceName       String  @map("service_name")
+  serviceName       String   @map("service_name")
   description       String
   location          String?
-  serviceDate       String? @map("service_date")
-  serviceTime       String? @map("service_time")
-  status            String  @default("pending") // 'pending' | 'accepted' | 'rejected' | 'cancelled' | 'completed'
+  serviceDate       String?  @map("service_date")
+  serviceTime       String?  @map("service_time")
+  categoryId        String?  @map("category_id")
+  subcategoryId     String?  @map("subcategory_id")
+  photos            String[] @default([])
+  status            String   @default("pending") // 'pending' | 'quoted' | 'accepted' | 'rejected' | 'cancelled' | 'completed'
+
+  // Agendamento estruturado & Reagendamento
+  scheduledStartAt    DateTime? @map("scheduled_start_at")
+  scheduledEndAt      DateTime? @map("scheduled_end_at")
+  durationMinutes     Int       @default(60) @map("duration_minutes")
+  rescheduledAt       DateTime? @map("rescheduled_at")
+  rescheduleCount     Int       @default(0) @map("reschedule_count")
+  previousServiceDate String?   @map("previous_service_date")
+  previousServiceTime String?   @map("previous_service_time")
+  rescheduleReason    String?   @map("reschedule_reason")
+  reminderSentAt      DateTime? @map("reminder_sent_at")
+
+  // Orçamento criado pelo prestador & Confirmação pelo cliente
+  quoteAmount       Int?      @map("quote_amount")
+  quoteDescription  String?   @map("quote_description")
+  quoteValidUntil   DateTime? @map("quote_valid_until")
+  quoteStatus       String    @default("none") @map("quote_status") // 'none' | 'pending_client' | 'confirmed' | 'rejected'
+  quotedAt          DateTime? @map("quoted_at")
+  clientConfirmedAt DateTime? @map("client_confirmed_at")
 
   // Pricing & Payment Gateways
   priceAmount           Int?    @map("price_amount") // minor units
@@ -240,6 +376,10 @@ model Request {
   review       Review?
   clientReview ClientReview?
   chatRoom     ChatRoom?
+  scheduleSlot ProviderScheduleSlot?
+  invoice      Invoice?
+  disputes     Dispute[]
+  refunds      Refund[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
@@ -247,6 +387,8 @@ model Request {
   @@index([clientId])
   @@index([providerId])
   @@index([status])
+  @@index([isUrgent, createdAt(sort: Desc)])
+  @@index([scheduledStartAt])
   @@index([gpayTransactionId])
   @@map("requests")
 }
@@ -271,15 +413,29 @@ model Payment {
   paidAt                DateTime? @map("paid_at")
 
   // Escrow & Taxas Snapshot
-  isUrgent     Boolean   @default(false) @map("is_urgent")
-  escrowStatus String    @default("held") @map("escrow_status") // 'held' | 'released' | 'refunded'
-  agreedAmount Int?      @map("agreed_amount")
-  requestFee   Int?      @map("request_fee")
-  serviceFee   Int?      @map("service_fee")
-  urgentBonus  Int?      @map("urgent_bonus")
-  providerNet  Int?      @map("provider_net")
-  platformNet  Int?      @map("platform_net")
-  releasedAt   DateTime? @map("released_at")
+  isUrgent            Boolean   @default(false) @map("is_urgent")
+  escrowStatus        String    @default("held") @map("escrow_status") // 'held' | 'released' | 'partially_refunded' | 'refunded'
+  agreedAmount        Int?      @map("agreed_amount")
+  requestFee          Int?      @map("request_fee")
+  serviceFee          Int?      @map("service_fee")
+  urgentBonus         Int?      @map("urgent_bonus")
+  providerNet         Int?      @map("provider_net")
+  platformNet         Int?      @map("platform_net")
+  refundedAmount      Int       @default(0) @map("refunded_amount")
+  platformFeeReversed Int       @default(0) @map("platform_fee_reversed")
+  releasedAt          DateTime? @map("released_at")
+
+  // Cupões / Descontos & Gateway Snapshot
+  couponId        String?   @map("coupon_id")
+  couponCode      String?   @map("coupon_code")
+  discountAmount  Int       @default(0) @map("discount_amount")
+  gatewayProvider String?   @map("gateway_provider")
+  gatewayResponse Json?     @map("gateway_response")
+
+  invoice          Invoice?
+  couponRedemption CouponRedemption?
+  refunds          Refund[]
+  disputes         Dispute[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
@@ -295,21 +451,31 @@ model Payment {
 // ------------------------------------------------------------------------------
 
 model Withdrawal {
-  id               String    @id @default(uuid())
-  providerId       String    @map("provider_id")
-  provider         Profile   @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  amount           Int // minor units
-  currency         String    @default("usd")
-  status           String    @default("processing") // 'processing' | 'paid' | 'failed' | 'cancelled'
-  method           String? // 'flex_pay' | 'bank'
-  requestedAt      DateTime  @default(now()) @map("requested_at")
-  estimatedArrival DateTime? @map("estimated_arrival")
-  paidAt           DateTime? @map("paid_at")
+  id                String    @id @default(uuid())
+  providerId        String    @map("provider_id")
+  provider          Profile   @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  amount            Int // minor units
+  currency          String    @default("AOA")
+  status            String    @default("processing") // 'pending_approval' | 'processing' | 'paid' | 'failed' | 'rejected' | 'cancelled'
+  method            String? // 'flex_pay' | 'bank' | 'multicaixa_express'
+  bankName          String?   @map("bank_name")
+  iban              String?
+  accountHolderName String?   @map("account_holder_name")
+  phoneNumber       String?   @map("phone_number")
+  approvalMode      String    @default("manual") @map("approval_mode") // 'auto' | 'manual'
+  approvedBy        String?   @map("approved_by")
+  approvedAt        DateTime? @map("approved_at")
+  rejectionReason   String?   @map("rejection_reason")
+  processedAt       DateTime? @map("processed_at")
+  requestedAt       DateTime  @default(now()) @map("requested_at")
+  estimatedArrival  DateTime? @map("estimated_arrival")
+  paidAt            DateTime? @map("paid_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@index([providerId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
   @@map("withdrawals")
 }
 
@@ -326,16 +492,25 @@ model Review {
   clientId              String   @map("client_id")
   client                Profile  @relation("ClientReviews", fields: [clientId], references: [id], onDelete: Cascade)
   clientAvatarUrl       String?  @map("client_avatar_url")
-  rating                Int // 1..5
+  rating                Int // 0..5
   comment               String?
-  wellExecuted          Boolean? @map("well_executed")
-  wouldRecommend        Boolean? @map("would_recommend")
-  inappropriateBehavior Boolean? @map("inappropriate_behavior")
+  wellExecuted          Boolean?  @map("well_executed")
+  wouldRecommend        Boolean?  @map("would_recommend")
+  inappropriateBehavior Boolean?  @map("inappropriate_behavior")
+  isReported            Boolean   @default(false) @map("is_reported")
+  reportReason          String?   @map("report_reason")
+  reportedBy            String?   @map("reported_by")
+  reportedAt            DateTime? @map("reported_at")
+  moderationStatus      String    @default("approved") @map("moderation_status") // 'approved' | 'pending_review' | 'hidden' | 'removed'
+  moderationNote        String?   @map("moderation_note")
+  moderatedBy           String?   @map("moderated_by")
+  moderatedAt           DateTime? @map("moderated_at")
 
   createdAt DateTime @default(now()) @map("created_at")
 
   @@index([providerId])
   @@index([clientId])
+  @@index([isReported, moderationStatus])
   @@map("reviews")
 }
 
@@ -365,17 +540,44 @@ model ClientReview {
 // ------------------------------------------------------------------------------
 
 model ServiceCategory {
-  id          String  @id @default(uuid())
-  slug        String  @unique
-  name        String
-  description String?
-  icon        String?
-  isActive    Boolean @default(true) @map("is_active")
+  id                String                    @id @default(uuid())
+  slug              String                    @unique
+  name              String
+  description       String?
+  icon              String?
+  basePriceAmount   Int?                      @map("base_price_amount")
+  suggestedMinPrice Int?                      @map("suggested_min_price")
+  suggestedMaxPrice Int?                      @map("suggested_max_price")
+  priceCurrency     String                    @default("AOA") @map("price_currency")
+  isActive          Boolean                   @default(true) @map("is_active")
+  providers         ProviderServiceCategory[]
+  subcategories     ServiceSubcategory[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("service_categories")
+}
+
+model ServiceSubcategory {
+  id                String          @id @default(uuid())
+  categoryId        String          @map("category_id")
+  category          ServiceCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  slug              String          @unique
+  name              String
+  description       String?
+  icon              String?
+  basePriceAmount   Int?            @map("base_price_amount")
+  suggestedMinPrice Int?            @map("suggested_min_price")
+  suggestedMaxPrice Int?            @map("suggested_max_price")
+  priceCurrency     String          @default("AOA") @map("price_currency")
+  isActive          Boolean         @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([categoryId, isActive])
+  @@map("service_subcategories")
 }
 
 // ------------------------------------------------------------------------------
@@ -413,27 +615,84 @@ model HealthCheck {
 // ------------------------------------------------------------------------------
 
 model Card {
-  id             String   @id @default(uuid())
-  userId         String   @map("user_id")
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  cardNumber     String   @map("card_number")
-  lastFour       String   @map("last_four")
-  cardholderName String   @map("cardholder_name")
-  expiryMonth    Int      @map("expiry_month")
-  expiryYear     Int      @map("expiry_year")
-  brand          String   @default("Multicaixa") // 'Multicaixa' | 'Visa' | 'Mastercard'
-  cardType       String   @default("virtual") @map("card_type") // 'virtual' | 'physical'
-  balance        Int      @default(0) // Em Kwanzas (AOA)
-  currency       String   @default("AOA")
-  isDefault      Boolean  @default(true) @map("is_default")
-  isActive       Boolean  @default(true) @map("is_active")
+  id                  String    @id @default(uuid())
+  userId              String    @map("user_id")
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cardNumber          String    @map("card_number")
+  lastFour            String    @map("last_four")
+  cardholderName      String    @map("cardholder_name")
+  expiryMonth         Int       @map("expiry_month")
+  expiryYear          Int       @map("expiry_year")
+  brand               String    @default("Multicaixa") // 'Multicaixa' | 'Visa' | 'Mastercard'
+  cardType            String    @default("virtual") @map("card_type") // 'virtual' | 'physical'
+  balance             Int       @default(0) // Em Kwanzas (AOA)
+  currency            String    @default("AOA")
+  isDefault           Boolean   @default(true) @map("is_default")
+  isActive            Boolean   @default(true) @map("is_active")
+  blockedByAdmin      Boolean   @default(false) @map("blocked_by_admin")
+  blockReason         String?   @map("block_reason")
+  blockedAt           DateTime? @map("blocked_at")
+  blockedBy           String?   @map("blocked_by")
+  dailySpendLimit     Int?      @map("daily_spend_limit")
+  monthlySpendLimit   Int?      @map("monthly_spend_limit")
+  perTransactionLimit Int?      @map("per_transaction_limit")
 
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  transactions CardTransaction[]
+  topups       CardTopup[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([userId])
   @@index([userId, isDefault])
   @@map("cards")
+}
+
+model CardTransaction {
+  id            String   @id @default(uuid())
+  cardId        String   @map("card_id")
+  card          Card     @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type          String // 'topup' | 'payment' | 'refund' | 'transfer_in' | 'transfer_out'
+  direction     String // 'credit' | 'debit'
+  amount        Int
+  balanceBefore Int      @map("balance_before")
+  balanceAfter  Int      @map("balance_after")
+  currency      String   @default("AOA")
+  status        String   @default("completed") // 'pending' | 'completed' | 'failed'
+  method        String?
+  reference     String?
+  description   String?
+  metadata      Json?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([cardId, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("card_transactions")
+}
+
+model CardTopup {
+  id                  String    @id @default(uuid())
+  cardId              String    @map("card_id")
+  card                Card      @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  userId              String    @map("user_id")
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount              Int
+  currency            String    @default("AOA")
+  method              String // 'bank_transfer' | 'multicaixa_reference' | 'multicaixa_express' | 'gpay' | 'instant'
+  status              String    @default("pending") // 'pending' | 'completed' | 'failed' | 'expired'
+  providerReference   String    @unique @map("provider_reference")
+  paymentInstructions Json?     @map("payment_instructions")
+  amlChecked          Boolean   @default(true) @map("aml_checked")
+  confirmedBy         String?   @map("confirmed_by")
+  confirmedAt         DateTime? @map("confirmed_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  @@index([cardId, createdAt(sort: Desc)])
+  @@index([userId, status, createdAt(sort: Desc)])
+  @@map("card_topups")
 }
 
 // ------------------------------------------------------------------------------
@@ -463,17 +722,416 @@ model ChatRoom {
 }
 
 model ChatMessage {
-  id         String    @id @default(uuid())
-  chatRoomId String    @map("chat_room_id")
-  chatRoom   ChatRoom  @relation(fields: [chatRoomId], references: [id], onDelete: Cascade)
-  senderId   String    @map("sender_id")
-  sender     Profile   @relation(fields: [senderId], references: [id], onDelete: Cascade)
-  senderRole String    @map("sender_role") // 'client' | 'provider' | 'admin'
-  content    String
-  readAt     DateTime? @map("read_at")
-  createdAt  DateTime  @default(now()) @map("created_at")
+  id               String    @id @default(uuid())
+  chatRoomId       String    @map("chat_room_id")
+  chatRoom         ChatRoom  @relation(fields: [chatRoomId], references: [id], onDelete: Cascade)
+  senderId         String    @map("sender_id")
+  sender           Profile   @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  senderRole       String    @map("sender_role") // 'client' | 'provider' | 'admin'
+  messageType      String    @default("text") @map("message_type") // 'text' | 'image' | 'system'
+  content          String
+  attachmentUrl    String?   @map("attachment_url")
+  isFlagged        Boolean   @default(false) @map("is_flagged")
+  flagReason       String?   @map("flag_reason")
+  flaggedBy        String?   @map("flagged_by")
+  flaggedAt        DateTime? @map("flagged_at")
+  moderationStatus String    @default("clean") @map("moderation_status") // 'clean' | 'flagged' | 'reviewed' | 'removed'
+  moderatedBy      String?   @map("moderated_by")
+  moderatedAt      DateTime? @map("moderated_at")
+  moderationNote   String?   @map("moderation_note")
+  readAt           DateTime? @map("read_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
 
   @@index([chatRoomId, createdAt(sort: Asc)])
   @@index([senderId])
+  @@index([isFlagged, moderationStatus])
   @@map("chat_messages")
+}
+
+// ------------------------------------------------------------------------------
+// USER ADDRESSES (CASA, TRABALHO, OUTRAS)
+// ------------------------------------------------------------------------------
+
+model UserAddress {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label        String   @default("home") // 'home' | 'work' | 'other'
+  customLabel  String?  @map("custom_label")
+  street       String
+  neighborhood String?
+  city         String   @default("Luanda")
+  province     String?
+  reference    String?
+  latitude     Float?
+  longitude    Float?
+  isDefault    Boolean  @default(false) @map("is_default")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@index([userId, isDefault])
+  @@map("user_addresses")
+}
+
+// ------------------------------------------------------------------------------
+// FAVORITE PROVIDERS (MANUAL & AUTO-DETECTED BY FREQUENT CONTACT)
+// ------------------------------------------------------------------------------
+
+model FavoriteProvider {
+  id             String    @id @default(uuid())
+  clientId       String    @map("client_id")
+  client         Profile   @relation("ClientFavorites", fields: [clientId], references: [id], onDelete: Cascade)
+  providerId     String    @map("provider_id")
+  provider       Profile   @relation("ProviderFavoritedBy", fields: [providerId], references: [id], onDelete: Cascade)
+  isAutoDetected Boolean   @default(false) @map("is_auto_detected")
+  contactCount   Int       @default(0) @map("contact_count")
+  lastContactAt  DateTime? @map("last_contact_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([clientId, providerId])
+  @@index([clientId, contactCount(sort: Desc)])
+  @@index([providerId])
+  @@map("favorite_providers")
+}
+
+// ------------------------------------------------------------------------------
+// PROVIDER SCHEDULING & SLOT LOCKING
+// ------------------------------------------------------------------------------
+
+model ProviderScheduleSlot {
+  id         String   @id @default(uuid())
+  providerId String   @map("provider_id")
+  provider   Profile  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  requestId  String?  @unique @map("request_id")
+  request    Request? @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  startAt    DateTime @map("start_at")
+  endAt      DateTime @map("end_at")
+  slotType   String   @default("booking") @map("slot_type") // 'booking' | 'manual_block'
+  status     String   @default("active") // 'active' | 'released'
+  note       String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([providerId, startAt, endAt])
+  @@index([providerId, status])
+  @@map("provider_schedule_slots")
+}
+
+// ------------------------------------------------------------------------------
+// COUPONS, PROMOTIONAL DISCOUNTS & AUTOMATIC INVOICING
+// ------------------------------------------------------------------------------
+
+model Coupon {
+  id                String             @id @default(uuid())
+  code              String             @unique
+  description       String?
+  discountType      String             @default("percentage") @map("discount_type") // 'percentage' | 'fixed'
+  discountValue     Int                @map("discount_value") // 1..100 for percentage, AOA for fixed
+  minOrderAmount    Int                @default(0) @map("min_order_amount")
+  maxDiscountAmount Int?               @map("max_discount_amount")
+  maxUses           Int?               @map("max_uses")
+  usedCount         Int                @default(0) @map("used_count")
+  maxUsesPerUser    Int                @default(1) @map("max_uses_per_user")
+  categoryId        String?            @map("category_id")
+  validFrom         DateTime?          @map("valid_from")
+  validUntil        DateTime?          @map("valid_until")
+  isActive          Boolean            @default(true) @map("is_active")
+  redemptions       CouponRedemption[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([code, isActive])
+  @@map("coupons")
+}
+
+model CouponRedemption {
+  id             String   @id @default(uuid())
+  couponId       String   @map("coupon_id")
+  coupon         Coupon   @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  userId         String   @map("user_id")
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  paymentId      String   @unique @map("payment_id")
+  payment        Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  discountAmount Int      @map("discount_amount")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([couponId, userId])
+  @@map("coupon_redemptions")
+}
+
+model Invoice {
+  id             String   @id @default(uuid())
+  invoiceNumber  String   @unique @map("invoice_number")
+  paymentId      String   @unique @map("payment_id")
+  payment        Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  requestId      String?  @unique @map("request_id")
+  request        Request? @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  clientId       String?  @map("client_id")
+  client         Profile? @relation("ClientInvoices", fields: [clientId], references: [id], onDelete: SetNull)
+  providerId     String?  @map("provider_id")
+  provider       Profile? @relation("ProviderInvoices", fields: [providerId], references: [id], onDelete: SetNull)
+  subtotal       Int
+  discountAmount Int      @default(0) @map("discount_amount")
+  urgentBonus    Int      @default(0) @map("urgent_bonus")
+  platformFee    Int      @default(0) @map("platform_fee")
+  totalAmount    Int      @map("total_amount")
+  providerNet    Int      @default(0) @map("provider_net")
+  currency       String   @default("AOA")
+  status         String   @default("issued") // 'issued' | 'voided' | 'refunded'
+  items          Json
+  metadata       Json?
+  issuedAt       DateTime @default(now()) @map("issued_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([clientId, issuedAt(sort: Desc)])
+  @@index([providerId, issuedAt(sort: Desc)])
+  @@map("invoices")
+}
+
+// ------------------------------------------------------------------------------
+// INTERNAL WALLET TRANSFERS
+// ------------------------------------------------------------------------------
+
+model WalletTransfer {
+  id              String   @id @default(uuid())
+  senderUserId    String   @map("sender_user_id")
+  sender          User     @relation("SentWalletTransfers", fields: [senderUserId], references: [id], onDelete: Cascade)
+  recipientUserId String   @map("recipient_user_id")
+  recipient       User     @relation("ReceivedWalletTransfers", fields: [recipientUserId], references: [id], onDelete: Cascade)
+  senderCardId    String?  @map("sender_card_id")
+  recipientCardId String?  @map("recipient_card_id")
+  amount          Int
+  currency        String   @default("AOA")
+  description     String?
+  reference       String   @unique
+  requestId       String?  @map("request_id")
+  status          String   @default("completed") // 'completed' | 'failed'
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([senderUserId, createdAt(sort: Desc)])
+  @@index([recipientUserId, createdAt(sort: Desc)])
+  @@map("wallet_transfers")
+}
+
+// ------------------------------------------------------------------------------
+// NOTIFICATIONS & PUSH DEVICE TOKENS
+// ------------------------------------------------------------------------------
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // 'new_request' | 'urgent_request' | 'request_update' | 'quote_received' | 'quote_confirmed' | 'booking_reminder' | 'chat_message' | 'withdrawal_paid' | 'withdrawal_rejected' | 'wallet_transfer' | 'payment_update'
+  title     String
+  body      String
+  data      Json?
+  channel   String    @default("push") // 'in_app' | 'push' | 'sms'
+  isRead    Boolean   @default(false) @map("is_read")
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, isRead, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model DeviceToken {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  platform  String   @default("web") // 'ios' | 'android' | 'web'
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, isActive])
+  @@map("device_tokens")
+}
+
+// ------------------------------------------------------------------------------
+// REFUNDS (PARTIAL/TOTAL, AUTO/MANUAL APPROVAL & COMMISSION REVERSAL)
+// ------------------------------------------------------------------------------
+
+model Refund {
+  id                    String    @id @default(uuid())
+  paymentId             String    @map("payment_id")
+  payment               Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  requestId             String?   @map("request_id")
+  request               Request?  @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  disputeId             String?   @map("dispute_id")
+  dispute               Dispute?  @relation(fields: [disputeId], references: [id], onDelete: SetNull)
+  clientId              String?   @map("client_id")
+  client                Profile?  @relation("ClientRefunds", fields: [clientId], references: [id], onDelete: SetNull)
+  providerId            String?   @map("provider_id")
+  provider              Profile?  @relation("ProviderRefunds", fields: [providerId], references: [id], onDelete: SetNull)
+  requestedBy           String    @map("requested_by")
+  amount                Int
+  originalPaymentAmount Int       @map("original_payment_amount")
+  refundType            String    @default("full") @map("refund_type") // 'full' | 'partial'
+  platformFeeReversed   Int       @default(0) @map("platform_fee_reversed")
+  providerNetAdjusted   Int       @default(0) @map("provider_net_adjusted")
+  currency              String    @default("AOA")
+  reason                String
+  approvalMode          String    @default("auto") @map("approval_mode") // 'auto' | 'manual'
+  status                String    @default("pending_approval") // 'pending_approval' | 'processed' | 'rejected'
+  creditedCardId        String?   @map("credited_card_id")
+  reviewedBy            String?   @map("reviewed_by")
+  reviewNote            String?   @map("review_note")
+  reviewedAt            DateTime? @map("reviewed_at")
+  processedAt           DateTime? @map("processed_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  @@index([paymentId])
+  @@index([clientId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("refunds")
+}
+
+// ------------------------------------------------------------------------------
+// DISPUTES & CONFLICT RESOLUTION
+// ------------------------------------------------------------------------------
+
+model Dispute {
+  id               String            @id @default(uuid())
+  requestId        String            @map("request_id")
+  request          Request           @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  paymentId        String?           @map("payment_id")
+  payment          Payment?          @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  openedByUserId   String            @map("opened_by_user_id")
+  openedBy         User              @relation("OpenedDisputes", fields: [openedByUserId], references: [id], onDelete: Cascade)
+  openedByRole     String            @map("opened_by_role") // 'client' | 'provider'
+  clientId         String            @map("client_id")
+  client           Profile           @relation("ClientDisputes", fields: [clientId], references: [id], onDelete: Cascade)
+  providerId       String            @map("provider_id")
+  provider         Profile           @relation("ProviderDisputes", fields: [providerId], references: [id], onDelete: Cascade)
+  category         String // 'service_not_delivered' | 'poor_quality' | 'overcharge' | 'no_show' | 'conduct' | 'other'
+  subject          String
+  description      String
+  status           String            @default("open") // 'open' | 'in_review' | 'resolved' | 'escalated'
+  priority         String            @default("normal") // 'normal' | 'high' | 'urgent'
+  assignedAdminId  String?           @map("assigned_admin_id")
+  resolutionType   String?           @map("resolution_type") // 'full_refund' | 'partial_refund' | 'release_to_provider' | 'dismissed'
+  resolutionAmount Int?              @map("resolution_amount")
+  resolutionNote   String?           @map("resolution_note")
+  resolvedBy       String?           @map("resolved_by")
+  resolvedAt       DateTime?         @map("resolved_at")
+  escalatedAt      DateTime?         @map("escalated_at")
+  escalationReason String?           @map("escalation_reason")
+  evidences        DisputeEvidence[]
+  refunds          Refund[]
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  @@index([requestId])
+  @@index([clientId, createdAt(sort: Desc)])
+  @@index([providerId, createdAt(sort: Desc)])
+  @@index([status, priority, createdAt(sort: Desc)])
+  @@map("disputes")
+}
+
+model DisputeEvidence {
+  id                String   @id @default(uuid())
+  disputeId         String   @map("dispute_id")
+  dispute           Dispute  @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  submittedByUserId String   @map("submitted_by_user_id")
+  submittedByRole   String   @map("submitted_by_role") // 'client' | 'provider' | 'admin'
+  evidenceType      String // 'photo' | 'document' | 'chat_message' | 'note'
+  fileUrl           String?  @map("file_url")
+  chatMessageId     String?  @map("chat_message_id")
+  description       String?
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([disputeId, createdAt(sort: Asc)])
+  @@map("dispute_evidences")
+}
+
+// ------------------------------------------------------------------------------
+// SECURITY, ANTI-FRAUD, FINANCIAL AUDIT & LEGAL DATA RETENTION
+// ------------------------------------------------------------------------------
+
+model DeviceSessionSignal {
+  id                String   @id @default(uuid())
+  userId            String   @map("user_id")
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ipAddress         String   @map("ip_address")
+  deviceFingerprint String?  @map("device_fingerprint")
+  userAgent         String?  @map("user_agent")
+  eventType         String   @default("login") @map("event_type") // 'register' | 'login' | 'request'
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([ipAddress, createdAt(sort: Desc)])
+  @@index([deviceFingerprint, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("device_session_signals")
+}
+
+model FraudAlert {
+  id                String    @id @default(uuid())
+  userId            String?   @map("user_id")
+  user              User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  alertType         String    @map("alert_type") // 'duplicate_identity' | 'multi_account_ip' | 'multi_account_device' | 'abusive_request_rate' | 'abusive_cancellations' | 'suspicious_financial'
+  severity          String    @default("medium") // 'low' | 'medium' | 'high' | 'critical'
+  status            String    @default("open") // 'open' | 'investigating' | 'resolved' | 'dismissed'
+  ipAddress         String?   @map("ip_address")
+  deviceFingerprint String?   @map("device_fingerprint")
+  relatedUserIds    String[]  @default([]) @map("related_user_ids")
+  description       String
+  metadata          Json?
+  reviewedBy        String?   @map("reviewed_by")
+  reviewNote        String?   @map("review_note")
+  reviewedAt        DateTime? @map("reviewed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, severity, createdAt(sort: Desc)])
+  @@index([userId])
+  @@index([alertType])
+  @@map("fraud_alerts")
+}
+
+model FinancialAuditLog {
+  id              String   @id @default(uuid())
+  transactionType String   @map("transaction_type")
+  entity          String
+  entityId        String   @map("entity_id")
+  actorUserId     String?  @map("actor_user_id")
+  targetUserId    String?  @map("target_user_id")
+  amount          Int
+  currency        String   @default("AOA")
+  platformFee     Int      @default(0) @map("platform_fee")
+  status          String
+  ipAddress       String?  @map("ip_address")
+  metadata        Json?
+  previousHash    String   @map("previous_hash")
+  entryHash       String   @unique @map("entry_hash")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([transactionType, createdAt(sort: Desc)])
+  @@index([actorUserId, createdAt(sort: Desc)])
+  @@index([entity, entityId])
+  @@map("financial_audit_logs")
+}
+
+model DataDeletionRequest {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status            String    @default("pending") // 'pending' | 'completed' | 'rejected'
+  reason            String?
+  processedBy       String?   @map("processed_by")
+  anonymizedSummary Json?     @map("anonymized_summary")
+  requestedAt       DateTime  @default(now()) @map("requested_at")
+  completedAt       DateTime? @map("completed_at")
+
+  @@index([userId, status])
+  @@map("data_deletion_requests")
 }

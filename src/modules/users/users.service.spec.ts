@@ -12,6 +12,7 @@ describe('UsersService', () => {
   beforeEach(() => {
     mockUsersRepository = {
       findByEmail: vi.fn(),
+      findByPhone: vi.fn().mockResolvedValue(null),
       findById: vi.fn(),
       createUserWithProfile: vi.fn(),
       updateProfile: vi.fn(),
@@ -24,6 +25,7 @@ describe('UsersService', () => {
 
     const mockRedisService = {
       del: vi.fn().mockResolvedValue(1),
+      set: vi.fn().mockResolvedValue(undefined),
     };
 
     usersService = new UsersService(

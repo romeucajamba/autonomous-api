@@ -2,7 +2,10 @@ import {
   Controller,
   Post,
   Get,
+  Delete,
   Body,
+  Param,
+  Query,
   UseGuards,
   HttpCode,
   HttpStatus,
@@ -15,6 +18,8 @@ import {
   ApiResponse,
   ApiBearerAuth,
   ApiHeader,
+  ApiParam,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service.js';
@@ -26,6 +31,11 @@ import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import { Setup2faDto } from './dto/setup-2fa.dto.js';
+import { Verify2faDto } from './dto/verify-2fa.dto.js';
+import { Verify2faLoginDto } from './dto/verify-2fa-login.dto.js';
+import { Disable2faDto } from './dto/disable-2fa.dto.js';
+import { GoogleLoginDto } from './dto/google-login.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
@@ -43,26 +53,21 @@ export class AuthController {
   @ApiOperation({
     summary: 'Registo de novo Cliente',
     description:
-      'Cria uma nova conta de utilizador com papel CLIENT e perfil de cliente com status PENDING_VERIFICATION. Dispara um código de 6 dígitos por SMS via Gateway Ombala para ativação da conta. Protegido contra abusos (máx 5 registos a cada 5 min).',
+      'Cria conta CLIENT + perfil + carteira virtual automática em PENDING_VERIFICATION e envia código OTP de 6 dígitos por SMS/Email.',
   })
-  @ApiResponse({
-    status: 201,
-    description: 'Cliente registado com sucesso e código SMS enviado.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Erro de validação (ex.: email inválido, senha menor que 8 caracteres).',
-  })
-  @ApiResponse({
-    status: 409,
-    description: 'Conflito — já existe uma conta associada a este endereço de email ou telefone.',
-  })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas tentativas de registo. Aguarde alguns minutos.',
-  })
-  async register(@Body() dto: RegisterDto, @Ip() ip: string) {
-    return this.authService.register(dto, ip);
+  @ApiResponse({ status: 201, description: 'Cliente registado e carteira criada.' })
+  async register(
+    @Body() dto: RegisterDto,
+    @Ip() ip: string,
+    @Headers('x-device-fingerprint') deviceFingerprint?: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.authService.register(
+      dto,
+      ip,
+      deviceFingerprint || dto.deviceFingerprint,
+      userAgent,
+    );
   }
 
   @Public()
@@ -72,26 +77,20 @@ export class AuthController {
   @ApiOperation({
     summary: 'Registo de novo Prestador de Serviços',
     description:
-      'Cria uma nova conta com papel PROVIDER e status PENDING_VERIFICATION. Requer telefone e especialidade/área de atuação. Dispara um código de 6 dígitos por SMS via Gateway Ombala para ativação da conta. Protegido contra abusos (máx 5 registos a cada 5 min).',
+      'Cria conta PROVIDER + perfil profissional em PENDING_VERIFICATION e envia código OTP de 6 dígitos por SMS/Email.',
   })
-  @ApiResponse({
-    status: 201,
-    description: 'Prestador registado com sucesso e código SMS enviado.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Erro de validação nos campos obrigatórios.',
-  })
-  @ApiResponse({
-    status: 409,
-    description: 'Conflito — endereço de email ou telefone já em uso.',
-  })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas tentativas de registo. Aguarde alguns minutos.',
-  })
-  async registerProvider(@Body() dto: RegisterProviderDto, @Ip() ip: string) {
-    return this.authService.registerProvider(dto, ip);
+  async registerProvider(
+    @Body() dto: RegisterProviderDto,
+    @Ip() ip: string,
+    @Headers('x-device-fingerprint') deviceFingerprint?: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.authService.registerProvider(
+      dto,
+      ip,
+      deviceFingerprint || dto.deviceFingerprint,
+      userAgent,
+    );
   }
 
   @Public()
@@ -99,28 +98,14 @@ export class AuthController {
   @Post('activate-account')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Ativação de conta por código SMS (OTP de 6 dígitos)',
-    description:
-      'Valida o código de verificação de 6 dígitos enviado por SMS para o telemóvel do utilizador após o registo. Ativa a conta (status ACTIVE) e devolve a sessão com os tokens JWT (access + refresh). Protegido contra tentativas de força bruta (máx 5 erros por código).',
+    summary: 'Ativação de conta por código OTP de 6 dígitos (SMS/Email)',
   })
-  @ApiResponse({
-    status: 200,
-    description: 'Conta ativada com sucesso e sessão iniciada.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Código de ativação inválido, expirado ou formato incorreto.',
-  })
-  @ApiResponse({
-    status: 404,
-    description: 'Utilizador não encontrado com o telefone ou email informado.',
-  })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas tentativas de ativação. Aguarde alguns minutos.',
-  })
-  async activateAccount(@Body() dto: ActivateAccountDto, @Ip() ip: string) {
-    return this.authService.activateAccount(dto, ip);
+  async activateAccount(
+    @Body() dto: ActivateAccountDto,
+    @Ip() ip: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.authService.activateAccount(dto, ip, userAgent);
   }
 
   @Public()
@@ -128,25 +113,7 @@ export class AuthController {
   @Post('resend-activation-code')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Reenviar código de ativação por SMS',
-    description:
-      'Gera um novo código OTP de 6 dígitos e despacha via SMS para o telemóvel associado à conta. Possui cooldown de 60 segundos entre solicitações para evitar abusos.',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Novo código de ativação enviado com sucesso por SMS.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Conta já se encontra ativa, não possui telefone cadastrado ou cooldown de 60 segundos ativo.',
-  })
-  @ApiResponse({
-    status: 404,
-    description: 'Utilizador não encontrado.',
-  })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas solicitações de reenvio. Aguarde alguns minutos.',
+    summary: 'Reenviar código OTP de ativação por SMS/Email (cooldown 60s)',
   })
   async resendActivationCode(@Body() dto: ResendActivationCodeDto, @Ip() ip: string) {
     return this.authService.resendActivationCode(dto, ip);
@@ -157,28 +124,94 @@ export class AuthController {
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Autenticação / Login de Utilizador',
+    summary: 'Autenticação / Login (Email ou Telefone + Palavra-passe)',
     description:
-      'Valida credenciais (email e palavra-passe) e emite os tokens de sessão (Access Token 15m + Refresh Token 7d registado no Redis). Protegido contra força bruta (máx 5 tentativas por minuto).',
+      'Aceita email ou número de telemóvel + senha. Inclui bloqueio temporário de conta após 5 tentativas falhadas (15 min), suporte a 2FA opcional e gestão de sessões multi-dispositivo.',
   })
-  @ApiResponse({
-    status: 200,
-    description: 'Autenticação bem-sucedida. Retorna dados do utilizador e tokens.',
+  async login(
+    @Body() dto: LoginDto,
+    @Ip() ip: string,
+    @Headers('user-agent') userAgent?: string,
+    @Headers('x-device-fingerprint') deviceFingerprint?: string,
+  ) {
+    return this.authService.login(dto, ip, userAgent, deviceFingerprint);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Login Social com Google (Opcional)',
+    description:
+      'Valida o Google ID Token, vincula a conta existente pelo email ou cria automaticamente uma nova conta CLIENT ativa com carteira virtual.',
   })
-  @ApiResponse({
-    status: 401,
-    description: 'Não autorizado — credenciais inválidas.',
+  async loginWithGoogle(
+    @Body() dto: GoogleLoginDto,
+    @Ip() ip: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.authService.loginWithGoogle(dto, ip, userAgent);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 300000 } })
+  @Post('2fa/verify-login')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Concluir login com código 2FA (TOTP ou SMS)',
   })
-  @ApiResponse({
-    status: 403,
-    description: 'Proibido — conta suspensa ou inativa.',
+  async verifyTwoFactorLogin(
+    @Body() dto: Verify2faLoginDto,
+    @Ip() ip: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.authService.verifyTwoFactorLogin(dto, ip, userAgent);
+  }
+
+  @Post('2fa/setup')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Iniciar configuração de 2FA opcional (TOTP Authenticator ou SMS)',
   })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas tentativas de autenticação. Aguarde um minuto.',
+  async setupTwoFactor(
+    @CurrentUser('sub') userId: string,
+    @Body() dto: Setup2faDto,
+    @Ip() ip: string,
+  ) {
+    return this.authService.setupTwoFactor(userId, dto, ip);
+  }
+
+  @Post('2fa/verify-setup')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Confirmar código de 6 dígitos e ativar 2FA na conta',
   })
-  async login(@Body() dto: LoginDto, @Ip() ip: string) {
-    return this.authService.login(dto, ip);
+  async verifyTwoFactorSetup(
+    @CurrentUser('sub') userId: string,
+    @Body() dto: Verify2faDto,
+    @Ip() ip: string,
+  ) {
+    return this.authService.verifyTwoFactorSetup(userId, dto, ip);
+  }
+
+  @Post('2fa/disable')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Desativar autenticação de dois factores (2FA)',
+  })
+  async disableTwoFactor(
+    @CurrentUser('sub') userId: string,
+    @Body() dto: Disable2faDto,
+    @Ip() ip: string,
+  ) {
+    return this.authService.disableTwoFactor(userId, dto, ip);
   }
 
   @Public()
@@ -186,25 +219,7 @@ export class AuthController {
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Verificação de email para recuperação de conta',
-    description:
-      'Verifica se o endereço de email informado existe na base de dados e confirma a elegibilidade para redefinição da palavra-passe. Protegido contra enumeração de emails (máx 3 tentativas por minuto).',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Email verificado com sucesso na base de dados.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Endereço de email inválido.',
-  })
-  @ApiResponse({
-    status: 404,
-    description: 'Nenhuma conta encontrada com este endereço de email.',
-  })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas tentativas. Aguarde um minuto.',
+    summary: 'Solicitar código OTP para recuperação de palavra-passe',
   })
   async forgotPassword(@Body() dto: ForgotPasswordDto, @Ip() ip: string) {
     return this.authService.forgotPassword(dto, ip);
@@ -215,29 +230,7 @@ export class AuthController {
   @Post('reset-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Redefinição de palavra-passe esquecida',
-    description:
-      'Verifica a existência do email na base de dados, atualiza a palavra-passe para o novo valor com hash seguro e revoga sessões anteriores ativas no Redis. Protegido contra abusos (máx 3 redefinições a cada 5 min).',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Palavra-passe alterada com sucesso. Utilizador pronto para fazer login.',
-  })
-  @ApiResponse({
-    status: 400,
-    description: 'Dados inválidos ou nova senha menor que 8 caracteres.',
-  })
-  @ApiResponse({
-    status: 403,
-    description: 'Proibido — conta suspensa.',
-  })
-  @ApiResponse({
-    status: 404,
-    description: 'Nenhuma conta encontrada com este endereço de email.',
-  })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas tentativas de redefinição de senha. Aguarde alguns minutos.',
+    summary: 'Redefinir palavra-passe validando código OTP de 6 dígitos',
   })
   async resetPassword(@Body() dto: ResetPasswordDto, @Ip() ip: string) {
     return this.authService.resetPassword(dto, ip);
@@ -248,39 +241,26 @@ export class AuthController {
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Renovação de Sessão (Refresh Token)',
-    description:
-      'Emite um novo Access Token e um novo Refresh Token através de rotação de tokens (Token Rotation). Aceita o token no corpo JSON, no cabeçalho Authorization ou no cabeçalho x-refresh-token.',
+    summary: 'Renovação de Sessão (Refresh Token com rotação)',
   })
   @ApiHeader({
     name: 'x-refresh-token',
     required: false,
     description: 'Refresh token enviado como cabeçalho customizado (opcional)',
   })
-  @ApiResponse({
-    status: 200,
-    description: 'Sessão renovada com sucesso.',
-  })
-  @ApiResponse({
-    status: 401,
-    description: 'Refresh token inválido, expirado ou previamente revogado.',
-  })
-  @ApiResponse({
-    status: 429,
-    description: 'Demasiadas requisições de renovação de sessão.',
-  })
   async refresh(
     @Body() dto: RefreshTokenDto,
     @Ip() ip: string,
     @Headers('authorization') authHeader?: string,
     @Headers('x-refresh-token') xRefreshToken?: string,
+    @Headers('user-agent') userAgent?: string,
   ) {
     const token =
       dto?.refreshToken ||
       xRefreshToken ||
       (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader);
 
-    return this.authService.refreshToken(token || '', ip);
+    return this.authService.refreshToken(token || '', ip, userAgent);
   }
 
   @Post('logout')
@@ -288,20 +268,57 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('JWT-auth')
   @ApiOperation({
-    summary: 'Encerramento de Sessão (Logout)',
-    description:
-      'Revoga a sessão do utilizador autenticado e remove o Refresh Token ativo da base de dados em memória (Redis).',
+    summary: 'Encerramento da sessão atual (Logout)',
   })
-  @ApiResponse({
-    status: 200,
-    description: 'Sessão encerrada com sucesso.',
+  async logout(@CurrentUser() user: JwtPayload, @Ip() ip: string) {
+    return this.authService.logout(user.sub, ip, user.sid);
+  }
+
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Listar sessões ativas (dispositivos conectados) do utilizador',
   })
-  @ApiResponse({
-    status: 401,
-    description: 'Não autorizado — token JWT ausente ou inválido.',
+  async listSessions(@CurrentUser() user: JwtPayload) {
+    return this.authService.listActiveSessions(user.sub, user.sid);
+  }
+
+  @Delete('sessions/:sessionId')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Terminar remotamente uma sessão específica',
   })
-  async logout(@CurrentUser('sub') userId: string, @Ip() ip: string) {
-    return this.authService.logout(userId, ip);
+  @ApiParam({ name: 'sessionId', description: 'UUID da sessão ativa a encerrar' })
+  async revokeRemoteSession(
+    @CurrentUser('sub') userId: string,
+    @Param('sessionId') sessionId: string,
+    @Ip() ip: string,
+  ) {
+    return this.authService.revokeRemoteSession(userId, sessionId, ip);
+  }
+
+  @Delete('sessions')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('JWT-auth')
+  @ApiOperation({
+    summary: 'Terminar todas as outras sessões remotas (ou todas com includeCurrent=true)',
+  })
+  @ApiQuery({ name: 'includeCurrent', required: false, type: Boolean })
+  async revokeAllSessions(
+    @CurrentUser() user: JwtPayload,
+    @Query('includeCurrent') includeCurrent?: string,
+    @Ip() ip?: string,
+  ) {
+    return this.authService.revokeAllSessions(
+      user.sub,
+      user.sid,
+      includeCurrent === 'true',
+      ip,
+    );
   }
 
   @Get('me')
@@ -309,16 +326,6 @@ export class AuthController {
   @ApiBearerAuth('JWT-auth')
   @ApiOperation({
     summary: 'Consultar claims do Token JWT atual',
-    description:
-      'Lê o token de acesso Bearer fornecido no cabeçalho Authorization e retorna os dados decodificados (id, email, papel, id do perfil).',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Payload do utilizador retornado com sucesso.',
-  })
-  @ApiResponse({
-    status: 401,
-    description: 'Não autorizado — token JWT ausente ou expirado.',
   })
   async getMe(@CurrentUser() user: JwtPayload) {
     return user;

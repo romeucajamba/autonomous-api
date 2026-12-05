@@ -211,5 +211,65 @@ describe('ReviewsService', () => {
       expect(result.data).toHaveLength(1);
       expect(result.meta.total).toBe(1);
     });
+
+    it('deve permitir denunciar avaliação abusiva e moderar recalculando reputação do prestador', async () => {
+      mockRepository.findReviewById = vi.fn().mockResolvedValue({
+        id: 'rev-1',
+        providerId: 'profile-provider-1',
+        isReported: false,
+        moderationStatus: 'approved',
+      });
+      mockRepository.reportReview = vi.fn().mockResolvedValue({
+        id: 'rev-1',
+        isReported: true,
+        moderationStatus: 'pending_review',
+      });
+      mockRepository.moderateReview = vi.fn().mockResolvedValue({
+        id: 'rev-1',
+        moderationStatus: 'hidden',
+      });
+      mockRepository.calculateProviderReputation.mockResolvedValue({
+        averageRating: 4.9,
+        totalReviews: 11,
+        recommendationRate: 95,
+      });
+
+      const reportRes = await service.reportReview(
+        'rev-1',
+        { reason: 'Avaliação falsa e difamatória' },
+        mockClientUser,
+      );
+      expect(reportRes.review.isReported).toBe(true);
+
+      const modRes = await service.adminModerateReview(
+        'rev-1',
+        { decision: 'hidden', note: 'Removida da média pública' },
+        { sub: 'admin-1', email: 'a@t.ao', role: Role.ADMIN },
+      );
+      expect(modRes.review.moderationStatus).toBe('hidden');
+      expect(modRes.providerReputation.averageRating).toBe(4.9);
+    });
+
+    it('deve retornar reputação algorítmica do cliente (serviços fechados vs cancelamentos)', async () => {
+      mockRepository.findClientAlgorithmicReputation = vi.fn().mockResolvedValue({
+        id: 'profile-client-1',
+        name: 'Cliente Manuel',
+        clientReputationScore: 4.65,
+        clientCompletedCount: 8,
+        clientCancellationCount: 1,
+        clientCancellationRate: 11.1,
+        clientReputationTier: 'EXCELENTE',
+      });
+      mockRepository.findClientReviewsByClientId = vi.fn().mockResolvedValue({
+        reviews: [],
+        total: 0,
+        reputation: { averageRating: 5.0, totalReviews: 0 },
+      });
+
+      const rep = await service.getClientAlgorithmicReputation('profile-client-1');
+      expect(rep.algorithmicReputation.score).toBe(4.65);
+      expect(rep.algorithmicReputation.completedServices).toBe(8);
+      expect(rep.algorithmicReputation.highCancellationWarning).toBe(false);
+    });
   });
 });

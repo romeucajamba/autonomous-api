@@ -15,9 +15,13 @@ import { AdminCreateUserDto } from './dto/admin-create-user.dto.js';
 import { AdminUpdateUserDto } from './dto/admin-update-user.dto.js';
 import { AdminUpdateUserStatusDto } from './dto/admin-update-user-status.dto.js';
 import { Role, UserStatus, User, Profile } from '../../generated/prisma/client.js';
+import { ROLE_PERMISSIONS } from '../../common/types/permission.enum.js';
 import { JwtPayload } from '../../common/types/jwt-payload.type.js';
 
-export type SafeUser = Omit<User, 'passwordHash'> & {
+export type SafeUser = Omit<
+  User,
+  'passwordHash' | 'twoFactorSecret' | 'identityDocEncrypted' | 'identityDocHash'
+> & {
   profile: Profile | null;
   _count?: { cards: number };
 };
@@ -57,7 +61,13 @@ export class AdminUsersService {
     });
 
     const safeUsers = users.map((u) => {
-      const { passwordHash: _, ...safe } = u;
+      const {
+        passwordHash: _,
+        twoFactorSecret: __,
+        identityDocEncrypted: ___,
+        identityDocHash: ____,
+        ...safe
+      } = u;
       return safe;
     });
 
@@ -81,7 +91,13 @@ export class AdminUsersService {
       throw new NotFoundException('Utilizador não encontrado.');
     }
 
-    const { passwordHash: _, ...safeUser } = user;
+    const {
+      passwordHash: _,
+      twoFactorSecret: __,
+      identityDocEncrypted: ___,
+      identityDocHash: ____,
+      ...safeUser
+    } = user;
     return safeUser;
   }
 
@@ -136,7 +152,13 @@ export class AdminUsersService {
       ipAddress,
     });
 
-    const { passwordHash: _, ...safeUser } = created;
+    const {
+      passwordHash: _,
+      twoFactorSecret: __,
+      identityDocEncrypted: ___,
+      identityDocHash: ____,
+      ...safeUser
+    } = created;
     return safeUser;
   }
 
@@ -164,13 +186,16 @@ export class AdminUsersService {
       throw new BadRequestException('Não é permitido alterar utilizadores para o perfil ADMIN.');
     }
 
-    // Se o status estiver a ser alterado para INACTIVE ou SUSPENDED, revoga a sessão
+    // Se o status estiver a ser alterado para INACTIVE ou SUSPENDED, revoga a sessão imediatamente
     if (
       dto.status &&
       dto.status !== targetUser.status &&
       (dto.status === UserStatus.INACTIVE || dto.status === UserStatus.SUSPENDED)
     ) {
-      await this.redisService.del(`auth:refresh:${id}`);
+      await Promise.all([
+        this.redisService.del(`auth:refresh:${id}`),
+        this.redisService.set(`auth:revoked_at:${id}`, Math.floor(Date.now() / 1000), 3600),
+      ]);
     }
 
     const updated = await this.adminUsersRepository.updateUser(id, dto);
@@ -193,7 +218,13 @@ export class AdminUsersService {
       ipAddress,
     });
 
-    const { passwordHash: _, ...safeUser } = updated;
+    const {
+      passwordHash: _,
+      twoFactorSecret: __,
+      identityDocEncrypted: ___,
+      identityDocHash: ____,
+      ...safeUser
+    } = updated;
     return safeUser;
   }
 
@@ -223,9 +254,12 @@ export class AdminUsersService {
 
     const previousStatus = targetUser.status;
 
-    // Se a conta estiver a ser bloqueada ou suspensa, invalida sessões ativas no Redis
+    // Se a conta estiver a ser bloqueada ou suspensa, invalida sessões ativas e access tokens no Redis
     if (dto.status === UserStatus.INACTIVE || dto.status === UserStatus.SUSPENDED) {
-      await this.redisService.del(`auth:refresh:${id}`);
+      await Promise.all([
+        this.redisService.del(`auth:refresh:${id}`),
+        this.redisService.set(`auth:revoked_at:${id}`, Math.floor(Date.now() / 1000), 3600),
+      ]);
     }
 
     const updated = await this.adminUsersRepository.updateStatus(id, dto.status);
@@ -251,7 +285,13 @@ export class AdminUsersService {
       ipAddress,
     });
 
-    const { passwordHash: _, ...safeUser } = updated;
+    const {
+      passwordHash: _,
+      twoFactorSecret: __,
+      identityDocEncrypted: ___,
+      identityDocHash: ____,
+      ...safeUser
+    } = updated;
 
     let actionLabel = 'atualizado';
     if (dto.status === UserStatus.ACTIVE) actionLabel = 'ativada';
@@ -390,7 +430,10 @@ export class AdminUsersService {
       throw new ForbiddenException('Não é permitido eliminar contas de administrador.');
     }
 
-    await this.redisService.del(`auth:refresh:${id}`);
+    await Promise.all([
+      this.redisService.del(`auth:refresh:${id}`),
+      this.redisService.set(`auth:revoked_at:${id}`, Math.floor(Date.now() / 1000), 3600),
+    ]);
     await this.adminUsersRepository.deleteUser(id);
 
     this.logger.log(
@@ -413,6 +456,125 @@ export class AdminUsersService {
 
     return {
       message: 'Utilizador removido do sistema com sucesso.',
+    };
+  }
+
+  /**
+   * Verificar manualmente uma conta pendente de verificação (PENDING_VERIFICATION -> ACTIVE)
+   */
+  async verifyUser(
+    id: string,
+    reason: string | undefined,
+    admin: JwtPayload,
+    ipAddress?: string,
+  ): Promise<{ message: string; user: SafeUser }> {
+    const res = await this.updateStatus(
+      id,
+      { status: UserStatus.ACTIVE, reason: reason || 'Verificação administrativa aprovada' },
+      admin,
+      ipAddress,
+    );
+
+    await this.auditService.log({
+      userId: admin.sub,
+      action: 'ADMIN_USER_VERIFIED',
+      entity: 'User',
+      entityId: id,
+      details: { adminId: admin.sub, reason: reason || 'Verificação administrativa aprovada' },
+      ipAddress,
+    });
+
+    return {
+      message: 'Conta de utilizador verificada e ativada com sucesso.',
+      user: res.user,
+    };
+  }
+
+  /**
+   * Controlo de permissões por nível de admin (SUPER_ADMIN, ADMIN, SUPPORT, FINANCIAL)
+   */
+  async updateAdminLevel(
+    id: string,
+    newRole: Role,
+    reason: string | undefined,
+    admin: JwtPayload,
+    ipAddress?: string,
+  ): Promise<{ message: string; user: SafeUser; permissions: string[] }> {
+    const targetUser = await this.adminUsersRepository.findById(id);
+    if (!targetUser) {
+      throw new NotFoundException('Utilizador não encontrado.');
+    }
+
+    if (targetUser.id === admin.sub) {
+      throw new BadRequestException(
+        'Não pode alterar o seu próprio nível administrativo.',
+      );
+    }
+
+    if (newRole === Role.SUPER_ADMIN && admin.role !== Role.SUPER_ADMIN) {
+      throw new ForbiddenException(
+        'Apenas um SUPER_ADMIN pode atribuir o nível SUPER_ADMIN.',
+      );
+    }
+
+    const updated = await this.adminUsersRepository.updateUser(id, {
+      role: newRole,
+    });
+
+    await this.auditService.log({
+      userId: admin.sub,
+      action: 'ADMIN_LEVEL_UPDATED',
+      entity: 'User',
+      entityId: id,
+      details: {
+        previousRole: targetUser.role,
+        newRole,
+        reason: reason || null,
+      },
+      ipAddress,
+    });
+
+    const {
+      passwordHash: _,
+      twoFactorSecret: __,
+      identityDocEncrypted: ___,
+      identityDocHash: ____,
+      ...safeUser
+    } = updated;
+    return {
+      message: `Nível administrativo atualizado para ${newRole} com sucesso.`,
+      user: safeUser,
+      permissions: ROLE_PERMISSIONS[newRole] || [],
+    };
+  }
+
+  /**
+   * Consultar matriz de permissões por nível administrativo
+   */
+  getPermissionsMatrix() {
+    return {
+      levels: [
+        {
+          role: Role.SUPER_ADMIN,
+          label: 'Super Administrador',
+          permissions: ROLE_PERMISSIONS[Role.SUPER_ADMIN],
+        },
+        {
+          role: Role.ADMIN,
+          label: 'Administrador',
+          permissions: ROLE_PERMISSIONS[Role.ADMIN],
+        },
+        {
+          role: Role.SUPPORT,
+          label: 'Suporte & Moderação',
+          permissions: ROLE_PERMISSIONS[Role.SUPPORT],
+        },
+        {
+          role: Role.FINANCIAL,
+          label: 'Financeiro & Contabilidade',
+          permissions: ROLE_PERMISSIONS[Role.FINANCIAL],
+        },
+      ],
     };
   }
 }

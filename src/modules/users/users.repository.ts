@@ -1,6 +1,21 @@
+import crypto from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
-import { User, Profile, Role, UserStatus, Prisma } from '../../generated/prisma/client.js';
+import {
+  User,
+  Profile,
+  Card,
+  Role,
+  UserStatus,
+  Prisma,
+} from '../../generated/prisma/client.js';
+
+export type UserWithProfileAndWallet = User & {
+  profile: Profile | null;
+  cards?: Card[];
+  card?: Card | null;
+  wallet?: Card | null;
+};
 
 export interface CreateUserData {
   email: string;
@@ -12,17 +27,34 @@ export interface CreateUserData {
   profileRole?: string;
   workArea?: string;
   bio?: string;
+  avatarUrl?: string;
+  googleId?: string;
+  accountType?: string;
+  identityDocType?: string | null;
+  identityDocEncrypted?: string | null;
+  identityDocHash?: string | null;
+  identityDocMasked?: string | null;
 }
 
 @Injectable()
 export class UsersRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  async findByEmail(email: string): Promise<(User & { profile: Profile | null }) | null> {
-    return this.prisma.user.findUnique({
+  async findByEmail(email: string): Promise<UserWithProfileAndWallet | null> {
+    const user = await this.prisma.user.findUnique({
       where: { email: email.toLowerCase().trim() },
-      include: { profile: true },
+      include: {
+        profile: true,
+        cards: {
+          where: { isActive: true },
+          orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+        },
+      },
     });
+    if (!user) return null;
+    const wallet =
+      user.cards.find((c) => c.cardType === 'virtual') || user.cards[0] || null;
+    return { ...user, wallet };
   }
 
   async findByPhone(phone: string): Promise<(User & { profile: Profile | null }) | null> {
@@ -51,20 +83,68 @@ export class UsersRepository {
     return this.findByPhone(clean);
   }
 
-  async findById(id: string): Promise<(User & { profile: Profile | null }) | null> {
-    return this.prisma.user.findUnique({
-      where: { id },
-      include: { profile: true },
+  async findByGoogleId(googleId: string): Promise<UserWithProfileAndWallet | null> {
+    const user = await (this.prisma.user as any).findUnique({
+      where: { googleId },
+      include: {
+        profile: true,
+        cards: {
+          where: { isActive: true },
+          orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+        },
+      },
+    });
+    if (!user) return null;
+    const wallet =
+      user.cards.find((c: Card) => c.cardType === 'virtual') || user.cards[0] || null;
+    return { ...user, wallet };
+  }
+
+  async linkGoogleAccount(userId: string, googleId: string): Promise<void> {
+    await (this.prisma.user as any).update({
+      where: { id: userId },
+      data: { googleId },
     });
   }
 
-  async createUserWithProfile(data: CreateUserData): Promise<User & { profile: Profile | null }> {
+  async updateTwoFactor(
+    userId: string,
+    data: {
+      twoFactorEnabled: boolean;
+      twoFactorMethod: string | null;
+      twoFactorSecret: string | null;
+    },
+  ): Promise<void> {
+    await (this.prisma.user as any).update({
+      where: { id: userId },
+      data,
+    });
+  }
+
+  async findById(id: string): Promise<UserWithProfileAndWallet | null> {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      include: {
+        profile: true,
+        cards: {
+          where: { isActive: true },
+          orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+        },
+      },
+    });
+    if (!user) return null;
+    const wallet =
+      user.cards.find((c) => c.cardType === 'virtual') || user.cards[0] || null;
+    return { ...user, wallet };
+  }
+
+  async createUserWithProfile(data: CreateUserData): Promise<UserWithProfileAndWallet> {
     const role = data.role || Role.CLIENT;
     const profileRole = data.profileRole || (role === Role.PROVIDER ? 'professional' : 'client');
     const isProvider = role === Role.PROVIDER;
 
     return this.prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
+      const user = await (tx.user as any).create({
         data: {
           email: data.email.toLowerCase().trim(),
           passwordHash: data.passwordHash,
@@ -72,6 +152,16 @@ export class UsersRepository {
           phone: data.phone?.trim(),
           role,
           status: data.status || UserStatus.ACTIVE,
+          ...(data.googleId ? { googleId: data.googleId } : {}),
+          ...(data.accountType ? { accountType: data.accountType } : {}),
+          ...(data.identityDocType ? { identityDocType: data.identityDocType } : {}),
+          ...(data.identityDocEncrypted
+            ? { identityDocEncrypted: data.identityDocEncrypted }
+            : {}),
+          ...(data.identityDocHash ? { identityDocHash: data.identityDocHash } : {}),
+          ...(data.identityDocMasked
+            ? { identityDocMasked: data.identityDocMasked }
+            : {}),
         },
       });
 
@@ -81,6 +171,7 @@ export class UsersRepository {
           role: profileRole,
           name: data.name.trim(),
           phone: data.phone?.trim(),
+          avatarUrl: data.avatarUrl,
           workArea: data.workArea,
           bio: data.bio,
           approvalStatus: isProvider ? 'pending' : 'approved',
@@ -88,11 +179,11 @@ export class UsersRepository {
         },
       });
 
-      let card = null;
-      // Criação e vinculação automática do cartão/carteira virtual para clientes
-      if (role === Role.CLIENT) {
+      let card: Card | null = null;
+      // Criação e vinculação automática de cartão virtual para clientes e prestadores ao criar conta
+      if (role === Role.CLIENT || role === Role.PROVIDER) {
         const now = new Date();
-        const lastFour = String(Math.floor(1000 + Math.random() * 9000));
+        const lastFour = String(crypto.randomInt(1000, 10000));
         card = await tx.card.create({
           data: {
             userId: user.id,
@@ -111,7 +202,7 @@ export class UsersRepository {
         });
       }
 
-      return { ...user, profile, card };
+      return { ...user, profile, card, wallet: card, cards: card ? [card] : [] };
     });
   }
 
@@ -154,6 +245,60 @@ export class UsersRepository {
     return this.prisma.user.update({
       where: { id: userId },
       data: { status },
+    });
+  }
+
+  async hasActivePaidRequests(profileId: string): Promise<boolean> {
+    const count = await this.prisma.request.count({
+      where: {
+        OR: [{ clientId: profileId }, { providerId: profileId }],
+        status: 'accepted',
+        escrowStatus: 'held',
+      },
+    });
+    return count > 0;
+  }
+
+  /**
+   * Soft Delete com anonimização GDPR (preserva integridade fiscal/auditoria sem reter PII)
+   */
+  async softDeleteGdpr(userId: string): Promise<void> {
+    const anonymizedEmail = `deleted_${userId}@anonymized.autonomous.local`;
+    const now = new Date();
+
+    await this.prisma.$transaction(async (tx) => {
+      await (tx.user as any).update({
+        where: { id: userId },
+        data: {
+          email: anonymizedEmail,
+          name: 'Utilizador Removido',
+          phone: null,
+          status: UserStatus.INACTIVE,
+          googleId: null,
+          twoFactorEnabled: false,
+          twoFactorMethod: null,
+          twoFactorSecret: null,
+          deletedAt: now,
+        },
+      });
+
+      await (tx.profile as any).updateMany({
+        where: { userId },
+        data: {
+          name: 'Utilizador Removido',
+          phone: null,
+          address: null,
+          avatarUrl: null,
+          bio: null,
+          workDescription: null,
+          autoAcceptMessage: null,
+          approvalStatus: 'rejected',
+        },
+      });
+
+      if ((tx as any).userAddress) {
+        await (tx as any).userAddress.deleteMany({ where: { userId } });
+      }
     });
   }
 }

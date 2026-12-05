@@ -1,14 +1,31 @@
-import { IsEmail, IsNotEmpty, IsString } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class LoginDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 'cliente@exemplo.ao',
-    description: 'Email cadastrado do utilizador',
+    description:
+      'Email ou número de telemóvel cadastrado (aceita ambos para conveniência). Pode também ser enviado em phoneOrEmail ou identifier.',
   })
-  @IsEmail({}, { message: 'Por favor, forneça um endereço de email válido.' })
-  @IsNotEmpty({ message: 'O email é obrigatório.' })
-  email: string;
+  @IsOptional()
+  @IsString({ message: 'O email ou telefone deve ser um texto válido.' })
+  email?: string;
+
+  @ApiPropertyOptional({
+    example: '923456789',
+    description: 'Número de telemóvel ou endereço de email da conta',
+  })
+  @IsOptional()
+  @IsString({ message: 'O identificador deve ser um texto válido.' })
+  phoneOrEmail?: string;
+
+  @ApiPropertyOptional({
+    example: 'cliente@exemplo.ao',
+    description: 'Alias alternativo para email ou telefone',
+  })
+  @IsOptional()
+  @IsString()
+  identifier?: string;
 
   @ApiProperty({
     example: 'SenhaForte@2026',
@@ -16,5 +33,5 @@ export class LoginDto {
   })
   @IsString({ message: 'A palavra-passe deve ser um texto válido.' })
   @IsNotEmpty({ message: 'A palavra-passe é obrigatória.' })
-  password: string;
+  password!: string;
 }
