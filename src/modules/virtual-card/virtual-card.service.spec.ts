@@ -126,7 +126,12 @@ describe('VirtualCardService', () => {
 
     const payload = { providerReference: 'MCX-999888777', status: 'completed' as const };
     const sig = crypto
-      .createHmac('sha256', env.GPAY_WEBHOOK_SECRET || 'gpay-dev-webhook-secret')
+      .createHmac(
+        'sha256',
+        process.env.GPAY_WEBHOOK_SECRET_KEY ||
+          env.GPAY_WEBHOOK_SECRET_KEY ||
+          'gpaygo-dev-webhook-secret',
+      )
       .update(JSON.stringify(payload))
       .digest('hex');
 

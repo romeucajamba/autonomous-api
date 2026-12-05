@@ -424,6 +424,7 @@ export const SWAGGER_COMPONENT_SCHEMAS: Record<string, SwaggerSchemaObject> = {
       reviewCount: { type: 'integer', example: 42 },
       isAvailable: { type: 'boolean', example: true },
       approvalStatus: { type: 'string', example: 'approved' },
+      distanceKm: { type: 'number', nullable: true, example: 1.85 },
       minPrice: { type: 'integer', nullable: true, example: 12000 },
       badges: { type: 'array', items: { type: 'string' }, example: ['VERIFIED', 'TOP_RATED'] },
       services: { type: 'array', items: ref('CatalogItemResponse') },
@@ -659,25 +660,63 @@ export const SWAGGER_COMPONENT_SCHEMAS: Record<string, SwaggerSchemaObject> = {
       currency: { type: 'string', example: 'AOA' },
       paymentMethod: {
         type: 'string',
-        enum: ['wallet', 'card', 'bank_transfer', 'gpay_multicaixa', 'gpay_reference'],
-        example: 'wallet',
+        enum: ['reference'],
+        example: 'reference',
       },
-      status: { type: 'string', enum: ['processing', 'succeeded', 'payment_failed', 'refunded'], example: 'succeeded' },
+      status: { type: 'string', enum: ['processing', 'succeeded', 'payment_failed', 'refunded'], example: 'processing' },
       escrowStatus: { type: 'string', enum: ['held', 'released', 'refunded'], example: 'held' },
-      gpayTransactionId: { type: 'string', nullable: true, example: 'GPAY-48291034' },
+      gpayTransactionId: { type: 'string', nullable: true, example: 'AUT0N0M0S6772A9F1' },
       invoice: ref('InvoiceResponse'),
       createdAt: { type: 'string', format: 'date-time' },
+    },
+  },
+
+  GpayPaymentReferenceInfo: {
+    type: 'object',
+    description: 'Dados da referência Multicaixa/GpayGo para o cliente efetuar o pagamento.',
+    properties: {
+      gateway: { type: 'string', example: 'gpaygo' },
+      gatewayId: { type: 'string', nullable: true, example: 'b99a79af-e7da-4383-9a4e-3da30461ff9e' },
+      transactionId: { type: 'string', example: 'AUT0N0M0S6772A9F1' },
+      entity: { type: 'string', nullable: true, example: '11445' },
+      referenceNumber: { type: 'string', nullable: true, example: '534265764' },
+      dueDate: { type: 'string', nullable: true, example: '2026-03-10T12:17:11' },
+      amount: { type: 'integer', example: 19000 },
+      currency: { type: 'string', example: 'AOA' },
+      status: { type: 'string', enum: ['processing', 'succeeded', 'payment_failed', 'canceled'], example: 'processing' },
+      escrowStatus: { type: 'string', enum: ['held', 'released', 'refunded'], example: 'held' },
+    },
+  },
+
+  ProviderReferenceCreatedResponse: {
+    type: 'object',
+    properties: {
+      message: {
+        type: 'string',
+        example: 'Referência de pagamento GpayGo gerada com sucesso e enviada ao cliente para liquidação.',
+      },
+      payment: ref('PaymentResponse'),
+      paymentReference: ref('GpayPaymentReferenceInfo'),
+      paymentInstructions: { type: 'object', additionalProperties: true },
+    },
+  },
+
+  RequestPaymentReferenceResponse: {
+    type: 'object',
+    properties: {
+      requestId: { type: 'string', format: 'uuid' },
+      serviceName: { type: 'string', example: 'Reparação de Canalização' },
+      paymentId: { type: 'string', format: 'uuid' },
+      paymentReference: ref('GpayPaymentReferenceInfo'),
     },
   },
 
   PaymentCreatedResponse: {
     type: 'object',
     properties: {
-      message: { type: 'string', example: 'Pagamento processado com sucesso! Valor protegido em escrow.' },
+      message: { type: 'string', example: 'Referência de pagamento GpayGo gerada e guardada com sucesso.' },
       payment: ref('PaymentResponse'),
-      discountAmount: { type: 'integer', example: 4000 },
-      couponCode: { type: 'string', nullable: true, example: 'WELCOME20' },
-      gpayReference: { type: 'string', nullable: true },
+      paymentReference: ref('GpayPaymentReferenceInfo'),
       paymentInstructions: { type: 'object', nullable: true, additionalProperties: true },
     },
   },
@@ -685,12 +724,19 @@ export const SWAGGER_COMPONENT_SCHEMAS: Record<string, SwaggerSchemaObject> = {
   PaymentMethodsResponse: {
     type: 'object',
     properties: {
-      supportedMethods: {
+      methods: {
         type: 'array',
-        items: { type: 'string' },
-        example: ['wallet', 'card', 'bank_transfer', 'gpay_multicaixa', 'gpay_reference'],
+        items: {
+          type: 'object',
+          properties: {
+            code: { type: 'string', example: 'reference' },
+            label: { type: 'string', example: 'Referência de Pagamento GpayGo (Multicaixa / ATM / Express)' },
+            provider: { type: 'string', example: 'gpaygo' },
+            instant: { type: 'boolean', example: false },
+            supportedCurrencies: { type: 'array', items: { type: 'string' }, example: ['AOA'] },
+          },
+        },
       },
-      savedCards: { type: 'array', items: ref('CardResponse') },
     },
   },
 
@@ -1034,6 +1080,71 @@ export const SWAGGER_COMPONENT_SCHEMAS: Record<string, SwaggerSchemaObject> = {
       service: { type: 'string', example: 'autonomous-api' },
       uptimeSeconds: { type: 'integer', example: 3600 },
       timestamp: { type: 'string', format: 'date-time' },
+    },
+  },
+
+  UploadedFileResponse: {
+    type: 'object',
+    properties: {
+      url: {
+        type: 'string',
+        format: 'uri',
+        example: 'https://res.cloudinary.com/autonomous/image/upload/v1740000000/autonomous/avatars/a1b2c3d4.webp',
+      },
+      publicId: {
+        type: 'string',
+        nullable: true,
+        example: 'autonomous/avatars/a1b2c3d4',
+      },
+      provider: {
+        type: 'string',
+        enum: ['cloudinary', 'local'],
+        example: 'cloudinary',
+      },
+      filename: { type: 'string', example: 'a1b2c3d4' },
+      relativePath: { type: 'string', example: 'autonomous/avatars/a1b2c3d4' },
+      mimeType: { type: 'string', example: 'image/webp' },
+      size: { type: 'integer', example: 245760 },
+      format: { type: 'string', example: 'webp' },
+      width: { type: 'integer', nullable: true, example: 1024 },
+      height: { type: 'integer', nullable: true, example: 1024 },
+      replacedUrl: { type: 'string', nullable: true, format: 'uri' },
+    },
+  },
+
+  CloudinaryFileInfoResponse: {
+    type: 'object',
+    properties: {
+      url: {
+        type: 'string',
+        format: 'uri',
+        example: 'https://res.cloudinary.com/autonomous/image/upload/v1740000000/autonomous/avatars/a1b2c3d4.webp',
+      },
+      publicId: { type: 'string', example: 'autonomous/avatars/a1b2c3d4' },
+      resourceType: { type: 'string', enum: ['image', 'raw', 'video'], example: 'image' },
+      format: { type: 'string', example: 'webp' },
+      bytes: { type: 'integer', example: 245760 },
+      width: { type: 'integer', nullable: true, example: 1024 },
+      height: { type: 'integer', nullable: true, example: 1024 },
+      folder: { type: 'string', nullable: true, example: 'autonomous/avatars' },
+      createdAt: { type: 'string', format: 'date-time' },
+      optimizedUrl: { type: 'string', format: 'uri' },
+    },
+  },
+
+  CloudinaryDeleteResponse: {
+    type: 'object',
+    properties: {
+      message: { type: 'string', example: 'Ficheiro removido do Cloudinary com sucesso.' },
+      deleted: { type: 'boolean', example: true },
+      result: { type: 'string', example: 'ok' },
+      publicId: { type: 'string', nullable: true, example: 'autonomous/avatars/a1b2c3d4' },
+      resourceType: {
+        type: 'string',
+        nullable: true,
+        enum: ['image', 'raw', 'video'],
+        example: 'image',
+      },
     },
   },
 

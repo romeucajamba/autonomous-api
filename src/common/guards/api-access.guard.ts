@@ -143,13 +143,16 @@ export class ApiAccessGuard implements CanActivate {
     const urlPath = (request.originalUrl || request.url || '').split('?')[0];
     if (
       urlPath.endsWith('/payments/webhooks/gpay') &&
-      Boolean(this.getHeader(request, 'x-gpay-signature'))
+      (Boolean(this.getHeader(request, 'webhook-secret-key')) ||
+        Boolean(this.getHeader(request, 'x-gpay-signature')))
     ) {
       return true;
     }
     if (
       urlPath.endsWith('/virtual-cards/topups/webhook') &&
-      Boolean(this.getHeader(request, 'x-webhook-signature'))
+      (Boolean(this.getHeader(request, 'webhook-secret-key')) ||
+        Boolean(this.getHeader(request, 'x-topup-signature')) ||
+        Boolean(this.getHeader(request, 'x-webhook-signature')))
     ) {
       return true;
     }

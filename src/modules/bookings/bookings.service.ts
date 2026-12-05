@@ -38,6 +38,29 @@ export class BookingsService {
   ) {}
 
   /**
+   * Calcula a distância geodésica em quilómetros entre duas coordenadas (Fórmula de Haversine)
+   */
+  private calculateDistanceKm(
+    lat1: number,
+    lon1: number,
+    lat2: number,
+    lon2: number,
+  ): number {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const R = 6371; // Raio médio da Terra em km
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) *
+        Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return Number((R * c).toFixed(2));
+  }
+
+  /**
    * Converte serviceDate + serviceTime em intervalo estruturado (scheduledStartAt / scheduledEndAt)
    */
   private parseScheduledWindow(
@@ -410,9 +433,16 @@ export class BookingsService {
       { categoryId: dto.categoryId, isUrgent },
     );
 
-    // Filtra próprio cliente e prestadores com conflito de horário no slot desejado
-    const eligibleProviders = candidates.filter((p: any) => {
+    const hasClientCoords =
+      typeof dto.latitude === 'number' &&
+      Number.isFinite(dto.latitude) &&
+      typeof dto.longitude === 'number' &&
+      Number.isFinite(dto.longitude);
+
+    // Filtra próprio cliente, indisponíveis no momento (em pedidos imediatos não-urgentes) e conflitos de agenda
+    const availableProviders = candidates.filter((p: any) => {
       if (p.id === clientProfile?.id || p.userId === currentUser.sub) return false;
+      if (!window && !isUrgent && p.isAvailableNow === false) return false;
       if (window && Array.isArray(p.scheduleSlots)) {
         const overlapping = p.scheduleSlots.filter(
           (s: any) =>
@@ -426,14 +456,63 @@ export class BookingsService {
       return true;
     });
 
-    if (eligibleProviders.length === 0) {
+    if (availableProviders.length === 0) {
       throw new NotFoundException(
         `Nenhum prestador disponível encontrado para o termo "${dto.serviceQuery}". Tente pesquisar por outros termos ou horários.`,
       );
     }
 
-    // Algoritmo de Pontuação e Ranking (prioriza disponibilidade imediata & resposta rápida em pedidos urgentes)
-    const scoredProviders = eligibleProviders.map((provider: any) => {
+    // Filtra por distância máxima (quando cliente envia GPS + maxDistanceKm) e raio de atendimento do prestador
+    const withDistance = availableProviders.map((provider: any) => {
+      const hasProviderCoords =
+        typeof provider.baseLatitude === 'number' &&
+        Number.isFinite(provider.baseLatitude) &&
+        typeof provider.baseLongitude === 'number' &&
+        Number.isFinite(provider.baseLongitude);
+
+      const distanceKm =
+        hasClientCoords && hasProviderCoords
+          ? this.calculateDistanceKm(
+              dto.latitude!,
+              dto.longitude!,
+              provider.baseLatitude,
+              provider.baseLongitude,
+            )
+          : null;
+
+      return { provider, distanceKm };
+    });
+
+    let eligibleWithDistance = withDistance;
+    if (hasClientCoords && dto.maxDistanceKm) {
+      eligibleWithDistance = withDistance.filter(
+        (item) => item.distanceKm === null || item.distanceKm <= dto.maxDistanceKm!,
+      );
+    }
+
+    // Se houver prestadores dentro do seu próprio serviceRadiusKm, dá preferência estrita a eles
+    if (hasClientCoords) {
+      const withinProviderRadius = eligibleWithDistance.filter(
+        (item) =>
+          item.distanceKm === null ||
+          !item.provider.serviceRadiusKm ||
+          item.distanceKm <= item.provider.serviceRadiusKm,
+      );
+      if (withinProviderRadius.length > 0) {
+        eligibleWithDistance = withinProviderRadius;
+      }
+    }
+
+    if (eligibleWithDistance.length === 0) {
+      throw new NotFoundException(
+        `Nenhum prestador disponível encontrado dentro do raio de ${dto.maxDistanceKm} km para "${dto.serviceQuery}".`,
+      );
+    }
+
+    const locationLower = (dto.location || '').trim().toLowerCase();
+
+    // Algoritmo de Pontuação e Ranking: prioriza PROXIMIDADE + DISPONIBILIDADE + REPUTAÇÃO
+    const scoredProviders = eligibleWithDistance.map(({ provider, distanceKm }) => {
       const reviews = provider.reviewsReceived || [];
       const totalReviews = reviews.length;
       const averageRating =
@@ -446,9 +525,29 @@ export class BookingsService {
         ? matchedCatalogItem.priceAmount
         : dto.maxBudget || 15000;
 
-      let score = averageRating * 20; // 0..100
-      if (totalReviews > 0) score += Math.min(20, totalReviews * 2);
-      if (dto.maxBudget && estimatedPrice <= dto.maxBudget) score += 15;
+      let score = averageRating * 15; // 0..75
+      if (totalReviews > 0) score += Math.min(15, totalReviews * 1.5);
+      if (dto.maxBudget && estimatedPrice <= dto.maxBudget) score += 10;
+
+      // Prioridade máxima para disponibilidade imediata
+      if (provider.isAvailableNow !== false) score += 35;
+
+      // Proximidade geográfica (Haversine GPS ou correspondência textual de município/área)
+      if (distanceKm !== null) {
+        // Até +120 pontos para prestadores muito próximos (decai suavemente com a distância)
+        score += Math.max(0, 120 - distanceKm * 4);
+      } else if (locationLower) {
+        const areaMatches =
+          (provider.workArea && locationLower.includes(provider.workArea.toLowerCase())) ||
+          (provider.workArea && provider.workArea.toLowerCase().includes(locationLower)) ||
+          (provider.serviceProvince &&
+            locationLower.includes(provider.serviceProvince.toLowerCase())) ||
+          (Array.isArray(provider.serviceMunicipalities) &&
+            provider.serviceMunicipalities.some(
+              (m: string) => m && locationLower.includes(m.toLowerCase()),
+            ));
+        if (areaMatches) score += 45;
+      }
 
       // Boost prioritário para pedidos de emergência/urgentes
       if (isUrgent) {
@@ -460,11 +559,12 @@ export class BookingsService {
 
       return {
         provider,
+        distanceKm,
         averageRating: Number(averageRating.toFixed(1)),
         totalReviews,
         matchedCatalogItem,
         estimatedPrice,
-        score,
+        score: Number(score.toFixed(2)),
       };
     });
 
@@ -613,6 +713,8 @@ export class BookingsService {
         name: selectedProvider.name,
         avatarUrl: selectedProvider.avatarUrl,
         workArea: selectedProvider.workArea,
+        distanceKm: bestMatch.distanceKm,
+        isAvailableNow: selectedProvider.isAvailableNow ?? true,
         reputation: {
           averageRating: bestMatch.averageRating,
           totalReviews: bestMatch.totalReviews,

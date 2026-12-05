@@ -13,10 +13,10 @@ export interface FindPaymentsParams {
 }
 
 export interface CreatePaymentTxData {
-  requestId: string;
-  clientId: string;
-  clientUserId: string;
-  providerId: string;
+  requestId?: string | null;
+  clientId?: string | null;
+  clientUserId?: string | null;
+  providerId?: string | null;
   amount: number;
   currency: string;
   status: string;
@@ -48,12 +48,83 @@ export interface CreatePaymentTxData {
 export class PaymentsRepository {
   constructor(private readonly prisma: PrismaService) {}
 
+  async findProfileWithUserByUserId(userId: string) {
+    return this.prisma.profile.findUnique({
+      where: { userId },
+      include: {
+        user: {
+          select: { id: true, name: true, email: true, phone: true, role: true },
+        },
+      },
+    });
+  }
+
+  async findLatestUnpaidRequestForProvider(providerProfileId: string) {
+    return this.prisma.request.findFirst({
+      where: {
+        providerId: providerProfileId,
+        status: 'completed',
+        paymentStatus: { not: 'paid' },
+      },
+      orderBy: { updatedAt: 'desc' },
+      include: {
+        client: {
+          include: {
+            user: { select: { id: true, email: true, phone: true } },
+          },
+        },
+        provider: {
+          include: {
+            user: { select: { id: true, email: true, phone: true } },
+          },
+        },
+        payments: true,
+      },
+    });
+  }
+
+  async findLatestUnpaidRequestForClient(clientProfileId: string) {
+    return this.prisma.request.findFirst({
+      where: {
+        clientId: clientProfileId,
+        status: { in: ['completed', 'accepted', 'pending', 'quoted'] },
+        paymentStatus: { not: 'paid' },
+      },
+      orderBy: { updatedAt: 'desc' },
+      include: {
+        client: {
+          include: {
+            user: { select: { id: true, email: true, phone: true } },
+          },
+        },
+        provider: {
+          include: {
+            user: { select: { id: true, email: true, phone: true } },
+          },
+        },
+        payments: true,
+      },
+    });
+  }
+
   async findRequestById(requestId: string) {
     return this.prisma.request.findUnique({
       where: { id: requestId },
       include: {
-        client: true,
-        provider: true,
+        client: {
+          include: {
+            user: {
+              select: { id: true, email: true, phone: true },
+            },
+          },
+        },
+        provider: {
+          include: {
+            user: {
+              select: { id: true, email: true, phone: true },
+            },
+          },
+        },
         payments: true,
       },
     });
@@ -112,7 +183,7 @@ export class PaymentsRepository {
    */
   async createPaymentTransaction(data: CreatePaymentTxData): Promise<Payment> {
     return this.prisma.$transaction(async (tx) => {
-      if (data.debitWallet) {
+      if (data.debitWallet && data.clientUserId) {
         const card = data.cardId
           ? await tx.card.findFirst({
               where: { id: data.cardId, userId: data.clientUserId, isActive: true },
@@ -201,9 +272,9 @@ export class PaymentsRepository {
 
       const payment = await tx.payment.create({
         data: {
-          requestId: data.requestId,
-          clientId: data.clientId,
-          providerId: data.providerId,
+          requestId: data.requestId || null,
+          clientId: data.clientId || null,
+          providerId: data.providerId || null,
           amount: data.amount,
           currency: data.currency,
           status: data.status,
@@ -225,7 +296,7 @@ export class PaymentsRepository {
         },
       });
 
-      if (data.couponId && (data.discountAmount ?? 0) > 0) {
+      if (data.couponId && (data.discountAmount ?? 0) > 0 && data.clientUserId) {
         await tx.couponRedemption.create({
           data: {
             couponId: data.couponId,
@@ -248,9 +319,9 @@ export class PaymentsRepository {
           data: {
             invoiceNumber,
             paymentId: payment.id,
-            requestId: data.requestId,
-            clientId: data.clientId,
-            providerId: data.providerId,
+            requestId: data.requestId || null,
+            clientId: data.clientId || null,
+            providerId: data.providerId || null,
             subtotal: data.agreedAmount,
             discountAmount: data.discountAmount ?? 0,
             urgentBonus: data.urgentBonus,
@@ -266,26 +337,6 @@ export class PaymentsRepository {
                 unitPrice: data.agreedAmount,
                 total: data.agreedAmount,
               },
-              ...(data.urgentBonus > 0
-                ? [
-                    {
-                      description: 'Taxa de Urgência / Emergência (15%)',
-                      quantity: 1,
-                      unitPrice: data.urgentBonus,
-                      total: data.urgentBonus,
-                    },
-                  ]
-                : []),
-              ...((data.discountAmount ?? 0) > 0
-                ? [
-                    {
-                      description: `Desconto Promocional (${data.couponCode})`,
-                      quantity: 1,
-                      unitPrice: -(data.discountAmount ?? 0),
-                      total: -(data.discountAmount ?? 0),
-                    },
-                  ]
-                : []),
             ],
             metadata: {
               paymentMethod: data.paymentMethod,
@@ -296,42 +347,52 @@ export class PaymentsRepository {
         });
       }
 
-      await tx.request.update({
-        where: { id: data.requestId },
-        data: {
-          paymentStatus: data.status === 'succeeded' ? 'paid' : 'processing',
-          paymentMethod: data.paymentMethod,
-          stripePaymentIntentId: data.stripePaymentIntentId,
-          gpayTransactionId: data.gpayTransactionId,
-          paidAt: data.paidAt,
-          isUrgent: data.isUrgent,
-          escrowStatus: data.escrowStatus,
-          agreedAmount: data.agreedAmount,
-          clientTotal: data.amount,
-          requestFee: data.requestFee,
-          serviceFee: data.serviceFee,
-          urgentBonus: data.urgentBonus,
-          providerNet: data.providerNet,
-          platformNet: data.platformNet,
-        },
-      });
+      if (data.requestId) {
+        await tx.request.update({
+          where: { id: data.requestId },
+          data: {
+            paymentStatus: data.status === 'succeeded' ? 'paid' : 'processing',
+            paymentMethod: data.paymentMethod,
+            stripePaymentIntentId: data.stripePaymentIntentId,
+            gpayTransactionId: data.gpayTransactionId,
+            paidAt: data.paidAt,
+            isUrgent: data.isUrgent,
+            escrowStatus: data.escrowStatus,
+            agreedAmount: data.agreedAmount,
+            clientTotal: data.amount,
+            requestFee: data.requestFee,
+            serviceFee: data.serviceFee,
+            urgentBonus: data.urgentBonus,
+            providerNet: data.providerNet,
+            platformNet: data.platformNet,
+          },
+        });
+      }
 
       return payment;
     });
   }
 
   /**
-   * Confirma pagamento externo pendente (ex.: Multicaixa Express / Referência GPay)
+   * Confirma pagamento GpayGo pendente, emite fatura e credita automaticamente
+   * a carteira digital do prestador de acordo com o valor pago (providerNet / amount).
    */
   async confirmPaymentTransaction(paymentId: string, requestId: string | null): Promise<Payment> {
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.payment.findUnique({ where: { id: paymentId } });
+      const creditAmount =
+        existing?.providerNet && existing.providerNet > 0
+          ? existing.providerNet
+          : (existing?.amount ?? 0);
+
       const payment = await tx.payment.update({
         where: { id: paymentId },
         data: {
           status: 'succeeded',
           paidAt: now,
-          escrowStatus: 'held',
+          escrowStatus: 'released',
+          releasedAt: now,
         },
       });
 
@@ -341,9 +402,69 @@ export class PaymentsRepository {
           data: {
             paymentStatus: 'paid',
             paidAt: now,
-            escrowStatus: 'held',
+            escrowStatus: 'released',
+            releasedAt: now,
+            providerReleasedAmount: creditAmount,
+            providerHeldAmount: 0,
           },
         });
+      }
+
+      // Credita automaticamente a carteira digital (Card virtual) do prestador
+      if (payment.providerId && creditAmount > 0) {
+        const providerProfile = await tx.profile.findUnique({
+          where: { id: payment.providerId },
+          select: { id: true, userId: true, name: true },
+        });
+
+        if (providerProfile?.userId) {
+          let walletCard = await tx.card.findFirst({
+            where: { userId: providerProfile.userId, cardType: 'virtual', isActive: true },
+            orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+          });
+
+          if (!walletCard) {
+            const lastFour = String(crypto.randomInt(1000, 10000));
+            walletCard = await tx.card.create({
+              data: {
+                userId: providerProfile.userId,
+                cardNumber: `5067 **** **** ${lastFour}`,
+                lastFour,
+                cardholderName: (providerProfile.name || 'PRESTADOR AUTONOMOUS').toUpperCase(),
+                expiryMonth: now.getMonth() + 1,
+                expiryYear: now.getFullYear() + 4,
+                brand: 'Multicaixa',
+                cardType: 'virtual',
+                balance: 0,
+                currency: payment.currency || 'AOA',
+                isDefault: true,
+                isActive: true,
+              },
+            });
+          }
+
+          const updatedWallet = await tx.card.update({
+            where: { id: walletCard.id },
+            data: { balance: { increment: creditAmount } },
+          });
+
+          await tx.cardTransaction.create({
+            data: {
+              cardId: walletCard.id,
+              userId: providerProfile.userId,
+              type: 'service_payment',
+              direction: 'credit',
+              amount: creditAmount,
+              balanceBefore: walletCard.balance,
+              balanceAfter: updatedWallet.balance,
+              currency: payment.currency || 'AOA',
+              status: 'completed',
+              method: 'reference',
+              reference: payment.stripePaymentIntentId,
+              description: `Crédito na carteira por pagamento GpayGo confirmado (${payment.stripePaymentIntentId})`,
+            },
+          });
+        }
       }
 
       // Emissão automática de fatura/recibo ao confirmar pagamento externo
@@ -426,6 +547,16 @@ export class PaymentsRepository {
   }
 
   async findByGpayTransactionId(transactionId: string) {
+    const byPayment = await this.prisma.payment.findFirst({
+      where: { stripePaymentIntentId: transactionId },
+      include: {
+        request: true,
+        client: { select: { id: true, name: true, userId: true } },
+        provider: { select: { id: true, name: true, userId: true } },
+      },
+    });
+    if (byPayment) return byPayment;
+
     const req = await this.prisma.request.findFirst({
       where: { gpayTransactionId: transactionId },
       select: { id: true },
@@ -438,6 +569,52 @@ export class PaymentsRepository {
         client: { select: { id: true, name: true, userId: true } },
         provider: { select: { id: true, name: true, userId: true } },
       },
+    });
+  }
+
+  async replaceFailedPaymentTransaction(
+    paymentId: string,
+    data: CreatePaymentTxData,
+  ): Promise<Payment> {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.payment.update({
+        where: { id: paymentId },
+        data: {
+          amount: data.amount,
+          currency: data.currency,
+          status: data.status,
+          stripePaymentIntentId: data.stripePaymentIntentId,
+          paidAt: data.paidAt,
+          isUrgent: data.isUrgent,
+          escrowStatus: data.escrowStatus,
+          agreedAmount: data.agreedAmount,
+          requestFee: data.requestFee,
+          serviceFee: data.serviceFee,
+          urgentBonus: data.urgentBonus,
+          providerNet: data.providerNet,
+          platformNet: data.platformNet,
+          couponId: data.couponId || null,
+          couponCode: data.couponCode || null,
+          discountAmount: data.discountAmount ?? 0,
+          gatewayProvider: data.gatewayProvider,
+          gatewayResponse: (data.gatewayResponse as Prisma.InputJsonValue) || undefined,
+        },
+      });
+
+      if (data.requestId) {
+        await tx.request.update({
+          where: { id: data.requestId },
+          data: {
+            paymentStatus: 'pending',
+            paymentMethod: data.paymentMethod,
+            gpayTransactionId: data.gpayTransactionId,
+            agreedAmount: data.agreedAmount,
+            escrowStatus: data.escrowStatus,
+          },
+        });
+      }
+
+      return updated;
     });
   }
 

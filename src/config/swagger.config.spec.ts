@@ -6,6 +6,7 @@ import { SwaggerModule } from '@nestjs/swagger';
 import { buildSwaggerConfig, SWAGGER_TAGS } from './swagger.config.js';
 import { enrichOpenApiDocument } from './swagger-enrichment.js';
 import { AppController } from '../bootstrap/app.controller.js';
+import { FilesController } from '../infra/upload/files.controller.js';
 import { AdminProvidersController } from '../modules/admin/admin-providers.controller.js';
 import { AdminUsersController } from '../modules/admin/admin-users.controller.js';
 import { AuthController } from '../modules/auth/auth.controller.js';
@@ -74,9 +75,10 @@ describe('Swagger / OpenAPI Configuration', () => {
     expect(missingTags).toEqual([]);
   });
 
-  it('deve expor no documento OpenAPI gerado as rotas de todos os 21 controllers da API', async () => {
+  it('deve expor no documento OpenAPI gerado as rotas de todos os 22 controllers da API', async () => {
     const allControllers = [
       AppController,
+      FilesController,
       AdminProvidersController,
       AdminUsersController,
       AuthController,
@@ -200,6 +202,11 @@ describe('Swagger / OpenAPI Configuration', () => {
     expect(paths).toContain('/notifications');
     expect(paths).toContain('/finance/dashboard/realtime');
     expect(paths).toContain('/security/privacy/policy');
+    expect(paths).toContain('/files/image');
+    expect(paths).toContain('/files/document');
+    expect(paths).toContain('/files/info');
+    expect(paths).toContain('/files/replace');
+    expect(paths).toContain('/files');
     expect(paths.length).toBeGreaterThan(150);
 
     await app.close();

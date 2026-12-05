@@ -1,39 +1,62 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { PaymentsService } from './payments.service.js';
+import { PaymentGatewayService } from './payment-gateway.service.js';
 import { Role } from '../../generated/prisma/client.js';
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
 
-describe('PaymentsService', () => {
+describe('PaymentsService (GpayGo Exclusive Flow)', () => {
   let service: PaymentsService;
   let mockRepo: any;
   let mockAudit: any;
 
   beforeEach(() => {
     mockRepo = {
+      findProfileWithUserByUserId: vi.fn(),
+      findProfileByUserId: vi.fn(),
+      findLatestUnpaidRequestForProvider: vi.fn(),
+      findLatestUnpaidRequestForClient: vi.fn(),
       findRequestById: vi.fn(),
       findByRequestId: vi.fn(),
+      findByGpayTransactionId: vi.fn(),
       findById: vi.fn(),
       findMany: vi.fn(),
-      findProfileByUserId: vi.fn(),
       createPaymentTransaction: vi.fn(),
       confirmPaymentTransaction: vi.fn(),
+      markPaymentFailed: vi.fn(),
       releasePaymentTransaction: vi.fn(),
     };
     mockAudit = { log: vi.fn().mockResolvedValue(undefined) };
-    service = new PaymentsService(mockRepo, mockAudit);
+    service = new PaymentsService(mockRepo, mockAudit, new PaymentGatewayService());
   });
 
-  it('deve processar pagamento via wallet calculando comissão de 10% e providerNet de 90%', async () => {
-    mockRepo.findRequestById.mockResolvedValue({
-      id: 'req-1',
+  it('deve criar pagamento GpayGo enviando apenas amount e payment_method, gerando transaction_id AUT0N0M0S e guardando na BD', async () => {
+    mockRepo.findProfileWithUserByUserId.mockResolvedValue({
+      id: 'prof-prov',
+      userId: 'usr-prov',
+      name: 'João Canalizador',
+      phone: '943558106',
+      user: { email: 'joao@autonomous.ao', phone: '943558106' },
+    });
+    mockRepo.findLatestUnpaidRequestForProvider.mockResolvedValue({
+      id: 'req-done-1',
       clientId: 'prof-cli',
       providerId: 'prof-prov',
-      status: 'accepted',
-      agreedAmount: 20000,
+      serviceName: 'Canalização',
+      status: 'completed',
       currency: 'AOA',
       isUrgent: false,
-      client: { id: 'prof-cli', userId: 'usr-cli' },
-      provider: { id: 'prof-prov', userId: 'usr-prov' },
+      client: {
+        id: 'prof-cli',
+        userId: 'usr-cli',
+        name: 'cajamba',
+        phone: '943558106',
+        user: { email: 'romeucajamba07@gmail.com', phone: '943558106' },
+      },
+      provider: { id: 'prof-prov', userId: 'usr-prov', name: 'João Canalizador' },
     });
     mockRepo.findByRequestId.mockResolvedValue(null);
     mockRepo.createPaymentTransaction.mockImplementation(async (data: any) => ({
@@ -42,132 +65,222 @@ describe('PaymentsService', () => {
     }));
 
     const result = await service.createPayment(
-      { requestId: 'req-1', paymentMethod: 'wallet' },
-      { sub: 'usr-cli', email: 'c@t.ao', role: Role.CLIENT, profileId: 'prof-cli' },
+      { amount: 19000, payment_method: 'reference' },
+      { sub: 'usr-prov', email: 'joao@autonomous.ao', role: Role.PROVIDER, profileId: 'prof-prov' },
     );
 
-    expect(result.payment.amount).toBe(20000);
-    expect(result.payment.platformNet).toBe(2000);
-    expect(result.payment.providerNet).toBe(18000);
-    expect(result.payment.status).toBe('succeeded');
+    expect(result.payment.amount).toBe(19000);
+    expect(result.payment.platformNet).toBe(1900);
+    expect(result.payment.providerNet).toBe(17100);
+    expect(result.paymentReference.transactionId).toMatch(/^AUT0N0M0S\d{4}[A-Z0-9]{4}$/);
+    expect(result.paymentReference.entity).toBeDefined();
+    expect(result.paymentReference.referenceNumber).toBeDefined();
+    expect(mockRepo.createPaymentTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 19000,
+        paymentMethod: 'reference',
+        stripePaymentIntentId: result.paymentReference.transactionId,
+        gpayTransactionId: result.paymentReference.transactionId,
+      }),
+    );
   });
 
-  it('deve impedir pagamento duplicado na mesma solicitação', async () => {
-    mockRepo.findRequestById.mockResolvedValue({
-      id: 'req-1',
-      clientId: 'prof-cli',
-      status: 'accepted',
-      agreedAmount: 10000,
-      client: { id: 'prof-cli', userId: 'usr-cli' },
+  it('deve rejeitar criação de pagamento se a solicitação vinculada já estiver paga', async () => {
+    mockRepo.findProfileWithUserByUserId.mockResolvedValue({
+      id: 'prof-cli',
+      userId: 'usr-cli',
+      name: 'Ana',
+      user: { email: 'ana@autonomous.ao' },
     });
-    mockRepo.findByRequestId.mockResolvedValue({ id: 'pay-existing', status: 'succeeded' });
+    mockRepo.findLatestUnpaidRequestForClient.mockResolvedValue({
+      id: 'req-paid',
+      clientId: 'prof-cli',
+      providerId: 'prof-prov',
+      status: 'completed',
+      client: { id: 'prof-cli', userId: 'usr-cli', name: 'Ana' },
+    });
+    mockRepo.findByRequestId.mockResolvedValue({
+      id: 'pay-existing',
+      status: 'succeeded',
+    });
 
     await expect(
       service.createPayment(
-        { requestId: 'req-1', paymentMethod: 'wallet' },
-        { sub: 'usr-cli', email: 'c@t.ao', role: Role.CLIENT, profileId: 'prof-cli' },
+        { amount: 15000, payment_method: 'reference' },
+        { sub: 'usr-cli', email: 'ana@autonomous.ao', role: Role.CLIENT, profileId: 'prof-cli' },
       ),
     ).rejects.toThrow(ConflictException);
   });
 
-  it('deve impedir que outro utilizador pague solicitação de terceiro', async () => {
-    mockRepo.findRequestById.mockResolvedValue({
-      id: 'req-1',
-      clientId: 'prof-other',
-      status: 'accepted',
-      agreedAmount: 10000,
-      client: { id: 'prof-other', userId: 'usr-other' },
-    });
-
-    await expect(
-      service.createPayment(
-        { requestId: 'req-1', paymentMethod: 'wallet' },
-        { sub: 'usr-cli', email: 'c@t.ao', role: Role.CLIENT, profileId: 'prof-cli' },
-      ),
-    ).rejects.toThrow(ForbiddenException);
-  });
-
-  it('deve impedir libertação de pagamento antes do serviço estar concluído', async () => {
-    mockRepo.findById.mockResolvedValue({
-      id: 'pay-1',
-      requestId: 'req-1',
-      clientId: 'prof-cli',
-      status: 'succeeded',
-      escrowStatus: 'held',
-      client: { userId: 'usr-cli' },
-      request: { status: 'accepted' },
-    });
-
-    await expect(
-      service.releasePayment('pay-1', {
-        sub: 'usr-cli',
-        email: 'c@t.ao',
-        role: Role.CLIENT,
-        profileId: 'prof-cli',
-      }),
-    ).rejects.toThrow(BadRequestException);
-  });
-
-  it('deve aplicar cupão promocional de 20% no pagamento e retornar desconto aplicado', async () => {
-    mockRepo.findRequestById.mockResolvedValue({
-      id: 'req-2',
-      clientId: 'prof-cli',
-      providerId: 'prof-prov',
-      status: 'accepted',
-      agreedAmount: 20000,
-      currency: 'AOA',
-      isUrgent: false,
-      serviceName: 'Canalização',
-      clientName: 'Cliente',
-      providerName: 'Prestador',
-      client: { id: 'prof-cli', userId: 'usr-cli' },
-      provider: { id: 'prof-prov', userId: 'usr-prov' },
-    });
-    mockRepo.findByRequestId.mockResolvedValue(null);
-    mockRepo.findCouponByCode = vi.fn().mockResolvedValue({
-      id: 'cpn-1',
-      code: 'PROMO20',
-      discountType: 'percentage',
-      discountValue: 20,
-      minOrderAmount: 5000,
-      maxDiscountAmount: 10000,
-      maxUses: 50,
-      usedCount: 2,
-      maxUsesPerUser: 1,
-      isActive: true,
-      validFrom: null,
-      validUntil: null,
-      categoryId: null,
-    });
-    mockRepo.countCouponRedemptionsByUser = vi.fn().mockResolvedValue(0);
-    mockRepo.createPaymentTransaction.mockImplementation(async (data: any) => ({
-      id: 'pay-2',
-      ...data,
-    }));
-
-    const res = await service.createPayment(
-      { requestId: 'req-2', paymentMethod: 'wallet', couponCode: 'promo20' },
-      { sub: 'usr-cli', email: 'c@t.ao', role: Role.CLIENT, profileId: 'prof-cli' },
-    );
-
-    expect(res.discountAmount).toBe(4000);
-    expect(res.payment.amount).toBe(16000);
-    expect(res.couponCode).toBe('PROMO20');
-  });
-
-  it('deve listar múltiplos métodos de pagamento incluindo transferência bancária e GPAY', async () => {
-    mockRepo.getUserActiveCards = vi.fn().mockResolvedValue([]);
+  it('deve listar exclusivamente GpayGo reference em getAvailablePaymentMethods', async () => {
     const res = await service.getAvailablePaymentMethods({
       sub: 'usr-cli',
       email: 'c@t.ao',
       role: Role.CLIENT,
     });
 
-    const codes = res.methods.map((m) => m.code);
-    expect(codes).toContain('wallet');
-    expect(codes).toContain('card');
-    expect(codes).toContain('bank_transfer');
-    expect(codes).toContain('gpay_multicaixa');
-    expect(codes).toContain('gpay_reference');
+    expect(res.methods).toHaveLength(1);
+    expect(res.methods[0].code).toBe('reference');
+    expect(res.methods[0].provider).toBe('gpaygo');
+  });
+
+  it('deve processar webhook oficial GpayGo validando webhook-secret-key para status Sucess/Concluído e failed', async () => {
+    process.env.GPAY_WEBHOOK_SECRET_KEY = 'secret_gpaygo_panel_2026';
+    const mockNotifications = { notifyUser: vi.fn().mockResolvedValue(undefined) } as any;
+    mockRepo.findByGpayTransactionId.mockResolvedValue({
+      id: 'pay-gpay-1',
+      requestId: 'req-gpay-1',
+      amount: 19000,
+      currency: 'AOA',
+      status: 'processing',
+      platformNet: 1900,
+      providerNet: 17100,
+      client: { userId: 'usr-cli-1' },
+      provider: { userId: 'usr-prov-1' },
+    });
+    mockRepo.confirmPaymentTransaction.mockResolvedValue({
+      id: 'pay-gpay-1',
+      status: 'succeeded',
+      escrowStatus: 'released',
+    });
+    mockRepo.markPaymentFailed.mockResolvedValue({
+      id: 'pay-gpay-1',
+      status: 'payment_failed',
+    });
+
+    const svcWithGateway = new PaymentsService(
+      mockRepo,
+      mockAudit,
+      new PaymentGatewayService(),
+      mockNotifications,
+    );
+
+    const gpayPayload = {
+      event: 'transaction.updated',
+      data: {
+        amount: 19000,
+        status: 'failed',
+        customer: {
+          name: 'cajamba-teste',
+          email: 'romeucajambateste@gmail.com',
+          phone: '943558106',
+        },
+        reference: {
+          nib: null,
+          entity: '11424',
+          dueDate: '2026-10-09T10:08:59',
+          referenceNumber: '833127208',
+        },
+        payment_method: 'reference',
+        transaction_id: 'AUT0N0M0S6772A9F1',
+      },
+    };
+
+    // Chave errada -> 401
+    await expect(
+      svcWithGateway.handleGpayWebhook(gpayPayload, 'chave_errada'),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // Chave correta + failed -> marca payment_failed
+    const failRes = await svcWithGateway.handleGpayWebhook(
+      gpayPayload,
+      'secret_gpaygo_panel_2026',
+    );
+    expect(failRes.payment.status).toBe('payment_failed');
+
+    // Chave correta + "Sucess" -> confirma pagamento e credita carteira do prestador
+    const paidRes = await svcWithGateway.handleGpayWebhook(
+      {
+        ...gpayPayload,
+        data: { ...gpayPayload.data, status: 'Sucess' },
+      },
+      'secret_gpaygo_panel_2026',
+    );
+    expect(paidRes.payment.status).toBe('succeeded');
+    expect(paidRes.creditedToProvider).toBe(17100);
+    expect(mockRepo.confirmPaymentTransaction).toHaveBeenCalledWith('pay-gpay-1', 'req-gpay-1');
+    expect(mockNotifications.notifyUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'usr-prov-1',
+        title: expect.stringMatching(/Carteira digital creditada/i),
+      }),
+    );
+
+    delete process.env.GPAY_WEBHOOK_SECRET_KEY;
+  });
+
+  it('deve permitir ao prestador gerar referência GpayGo após serviço concluído e ao cliente consultá-la', async () => {
+    const mockNotifications = { notifyUser: vi.fn().mockResolvedValue(undefined) } as any;
+
+    mockRepo.findRequestById.mockResolvedValue({
+      id: 'req-done-1',
+      clientId: 'prof-cli',
+      providerId: 'prof-prov',
+      serviceName: 'Canalização Cozinha',
+      status: 'completed',
+      agreedAmount: 19000,
+      currency: 'AOA',
+      isUrgent: false,
+      client: {
+        id: 'prof-cli',
+        userId: 'usr-cli',
+        name: 'cajamba',
+        phone: '943558106',
+        user: { email: 'romeucajamba07@gmail.com', phone: '943558106' },
+      },
+      provider: { id: 'prof-prov', userId: 'usr-prov', name: 'João Canalizador' },
+    });
+    mockRepo.findByRequestId.mockResolvedValue(null);
+    mockRepo.createPaymentTransaction.mockImplementation(async (data: any) => ({
+      id: 'pay-ref-1',
+      ...data,
+    }));
+
+    const svc = new PaymentsService(
+      mockRepo,
+      mockAudit,
+      new PaymentGatewayService(),
+      mockNotifications,
+    );
+
+    const created = await svc.generateProviderPaymentReference(
+      'req-done-1',
+      { amount: 19000, payment_method: 'reference' },
+      { sub: 'usr-prov', email: 'prov@t.ao', role: Role.PROVIDER, profileId: 'prof-prov' },
+    );
+
+    expect(created.payment.amount).toBe(19000);
+    expect(created.paymentReference.transactionId).toMatch(/^AUT0N0M0S\d{4}[A-Z0-9]{4}$/);
+    expect(created.paymentReference.entity).toBeDefined();
+    expect(created.paymentReference.referenceNumber).toBeDefined();
+
+    mockRepo.findByRequestId.mockResolvedValue(created.payment);
+    const fetched = await svc.getPaymentReferenceForRequest('req-done-1', {
+      sub: 'usr-cli',
+      email: 'cli@t.ao',
+      role: Role.CLIENT,
+      profileId: 'prof-cli',
+    });
+    expect(fetched.paymentReference.referenceNumber).toBe(created.paymentReference.referenceNumber);
+  });
+
+  it('deve rejeitar emissão de referência pelo prestador se o serviço ainda não estiver completed', async () => {
+    mockRepo.findRequestById.mockResolvedValue({
+      id: 'req-open-1',
+      clientId: 'prof-cli',
+      providerId: 'prof-prov',
+      status: 'accepted',
+      agreedAmount: 15000,
+      client: { id: 'prof-cli', userId: 'usr-cli' },
+      provider: { id: 'prof-prov', userId: 'usr-prov' },
+    });
+
+    await expect(
+      service.generateProviderPaymentReference(
+        'req-open-1',
+        { amount: 15000, payment_method: 'reference' },
+        { sub: 'usr-prov', email: 'prov@t.ao', role: Role.PROVIDER, profileId: 'prof-prov' },
+      ),
+    ).rejects.toThrow(BadRequestException);
   });
 });

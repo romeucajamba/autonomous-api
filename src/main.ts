@@ -140,6 +140,9 @@ async function bootstrap() {
       'x-refresh-token',
       'X-Gpay-Signature',
       'X-Webhook-Signature',
+      'webhook-secret-key',
+      'Webhook-Secret-Key',
+      'gpay-x-api',
     ],
     exposedHeaders: [
       'Authorization',

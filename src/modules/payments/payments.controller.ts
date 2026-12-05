@@ -18,11 +18,12 @@ import {
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
+  ApiHeader,
   ApiParam,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PaymentsService } from './payments.service.js';
-import { CreatePaymentDto } from './dto/create-payment.dto.js';
+import { CreatePaymentDto, GenerateProviderReferenceDto } from './dto/create-payment.dto.js';
 import { QueryPaymentsDto } from './dto/query-payments.dto.js';
 import {
   CreateCouponDto,
@@ -56,15 +57,22 @@ export class PaymentsController {
   @Public()
   @Post('webhooks/gpay')
   @HttpCode(HttpStatus.OK)
+  @ApiHeader({
+    name: 'webhook-secret-key',
+    required: true,
+    description: 'Chave secreta do webhook GpayGo (GPAY_WEBHOOK_SECRET_KEY do painel)',
+  })
   @ApiOperation({
-    summary: 'Webhook do gateway GPAY (confirmação automática de pagamentos externos)',
+    summary: 'Webhook oficial da GpayGo (confirmação ou falha automática de pagamentos por referência)',
+    description:
+      'Recebe eventos `transaction.updated` da GpayGo autenticados via cabeçalho `webhook-secret-key` (validado contra `GPAY_WEBHOOK_SECRET_KEY` no .env). Quando o status muda para Sucess/Concluído/Sucesso/Paid, confirma o pagamento, emite fatura e credita automaticamente a carteira digital do prestador.',
   })
   async handleGpayWebhook(
     @Body() dto: GpayWebhookDto,
-    @Headers('x-gpay-signature') signature: string | undefined,
+    @Headers('webhook-secret-key') webhookSecretKey: string | undefined,
     @Ip() ip: string,
   ) {
-    return this.paymentsService.handleGpayWebhook(dto, signature, ip);
+    return this.paymentsService.handleGpayWebhook(dto, webhookSecretKey, ip);
   }
 
   // --- Cupões Promocionais ---
@@ -144,19 +152,59 @@ export class PaymentsController {
     return this.paymentsService.getInvoiceById(invoiceId, user);
   }
 
+  // --- Referência de Pagamento GpayGo emitida pelo Prestador após Conclusão ---
+
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Post('requests/:requestId/gpay-reference')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.PROVIDER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Gerar referência de pagamento GpayGo para o cliente após concluir o serviço (Prestador)',
+    description:
+      'Depois de marcar o serviço como concluído (`completed`), o prestador cria uma referência GpayGo (Entidade + Referência + Validade) que é enviada automaticamente ao cliente para efetuar o pagamento.',
+  })
+  @ApiParam({ name: 'requestId', description: 'UUID da solicitação de serviço concluída' })
+  @ApiResponse({
+    status: 201,
+    description: 'Referência GpayGo gerada com sucesso e enviada ao cliente.',
+  })
+  async generateProviderPaymentReference(
+    @Param('requestId') requestId: string,
+    @Body() dto: GenerateProviderReferenceDto,
+    @CurrentUser() user: JwtPayload,
+    @Ip() ip: string,
+  ) {
+    return this.paymentsService.generateProviderPaymentReference(requestId, dto, user, ip);
+  }
+
+  @Get('requests/:requestId/reference')
+  @ApiOperation({
+    summary: 'Consultar a referência de pagamento GpayGo gerada para uma solicitação (Cliente / Prestador)',
+    description:
+      'Retorna Entidade, Número de Referência, Valor em AOA, Data de Validade e estado do pagamento para o cliente pagar.',
+  })
+  @ApiParam({ name: 'requestId', description: 'UUID da solicitação de serviço' })
+  async getPaymentReferenceForRequest(
+    @Param('requestId') requestId: string,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.paymentsService.getPaymentReferenceForRequest(requestId, user);
+  }
+
   // --- Pagamentos Core ---
 
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard)
-  @Roles(Role.CLIENT, Role.ADMIN)
+  @Roles(Role.CLIENT, Role.PROVIDER, Role.ADMIN)
   @ApiOperation({
-    summary: 'Efetuar pagamento de uma solicitação de serviço',
+    summary: 'Criar pagamento por referência GpayGo (envie apenas amount e payment_method)',
     description:
-      'Processa pagamento (carteira, cartão, transferência bancária ou GPAY), aplica cupão promocional opcional, calcula comissão, retém em escrow e emite fatura automática.',
+      'O frontend envia exclusivamente `amount` e `payment_method` ("reference"). Os dados do cliente/prestador e da solicitação concluída são resolvidos automaticamente pelo utilizador autenticado; o backend gera `transaction_id` único (prefixo `AUT0N0M0S...`), regista o pagamento e devolve Entidade + Referência + Validade da GpayGo.',
   })
-  @ApiResponse({ status: 201, description: 'Pagamento criado/processado com sucesso.' })
+  @ApiResponse({ status: 201, description: 'Referência de pagamento GpayGo criada e registada com sucesso.' })
   async createPayment(
     @Body() dto: CreatePaymentDto,
     @CurrentUser() user: JwtPayload,

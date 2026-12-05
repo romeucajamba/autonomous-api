@@ -4,6 +4,7 @@ import {
   IsBoolean,
   IsInt,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   Max,
@@ -118,4 +119,39 @@ export class AutoMatchBookingDto {
   @Min(15)
   @Max(1440)
   durationMinutes?: number = 60;
+
+  @ApiPropertyOptional({
+    example: -8.8383,
+    description: 'Latitude GPS do cliente para encontrar automaticamente o prestador disponível mais próximo',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({
+    example: 13.2344,
+    description: 'Longitude GPS do cliente para encontrar automaticamente o prestador disponível mais próximo',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
+
+  @ApiPropertyOptional({
+    example: 25,
+    description: 'Raio máximo de distância em quilómetros para pesquisa de prestadores próximos (opcional)',
+    minimum: 1,
+    maximum: 500,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  maxDistanceKm?: number;
 }

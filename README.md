@@ -197,13 +197,21 @@ JWT_SECRET=""
 JWT_ACCESS_EXPIRATION="15m"
 JWT_REFRESH_EXPIRATION="7d"
 
-# Gateway de pagamento
-PAYMENT_GATEWAY_URL=""
-PAYMENT_GATEWAY_API_KEY=""
+# Gateway de pagamento (GpayGo)
+GPAY_API_URL="https://paypay-gateway.gpaygo.com/"
+GPAY_API_KEY=""
+GPAY_WEBHOOK_SECRET_KEY=""
 
-# Notificações
-SMS_PROVIDER_API_KEY=""
-EMAIL_PROVIDER_API_KEY=""
+# Uploads (Cloudinary)
+CLOUDINARY_CLOUD_NAME=""
+CLOUDINARY_API_KEY=""
+CLOUDINARY_API_SECRET=""
+
+# Email Transacional (Brevo) & SMS (Ombala)
+BREVO_API_KEY=""
+BREVO_SENDER_EMAIL="noreply@autonomous.ao"
+BREVO_SENDER_NAME="Autonomous"
+OMBALA_API_TOKEN=""
 
 # Ambiente
 NODE_ENV="development"

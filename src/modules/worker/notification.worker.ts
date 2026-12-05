@@ -81,12 +81,94 @@ export class NotificationWorker extends WorkerHost {
         this.logger.warn(`[WORKER_EMAIL_UNAVAILABLE] EmailService não injetado para job ${job.id}`);
         return { delivered: false };
       }
-      const ok = await this.emailService.sendEmail({
-        to: email,
-        subject: subject || `[Autonomous] ${title}`,
-        text: message || body || '',
-        html: html || `<p>${(message || body || '').replace(/\n/g, '<br/>')}</p>`,
-      });
+
+      const resolvedTitle = subject || title || 'Notificação';
+      const resolvedMessage = message || body || '';
+      const notifType = (notificationType || '').toLowerCase();
+      const meta = (data || {}) as Record<string, any>;
+
+      // Encaminha automaticamente cada fluxo de notificação para o seu template HTML dedicado
+      let ok: boolean;
+      if (html) {
+        ok = await this.emailService.sendNotificationEmail(
+          email,
+          resolvedTitle,
+          resolvedMessage,
+          name,
+          html,
+        );
+      } else if (notifType.includes('gpay_reference') || notifType.includes('payment_reference')) {
+        ok = await this.emailService.sendPaymentReferenceEmail(email, {
+          name,
+          serviceTitle: String(meta.serviceTitle || resolvedTitle),
+          amount: Number(meta.amount ?? 0),
+          entity: String(meta.entity || 'GpayGo'),
+          referenceNumber: String(meta.referenceNumber || ''),
+          dueDate: meta.dueDate ? String(meta.dueDate) : undefined,
+          transactionId: String(meta.transactionId || meta.paymentId || ''),
+          providerName: meta.providerName ? String(meta.providerName) : undefined,
+        });
+      } else if (notifType.includes('payment_confirmed') || notifType.includes('payment_succeeded') || notifType.includes('wallet_credited')) {
+        ok = await this.emailService.sendPaymentConfirmedEmail(email, {
+          name,
+          recipientRole:
+            meta.recipientRole === 'provider' || notifType.includes('wallet_credited')
+              ? 'provider'
+              : 'client',
+          serviceTitle: String(meta.serviceTitle || resolvedTitle),
+          amount: Number(meta.amount ?? 0),
+          creditedAmount:
+            meta.creditedAmount !== undefined ? Number(meta.creditedAmount) : undefined,
+          transactionId: String(meta.transactionId || meta.paymentId || ''),
+          referenceNumber: meta.referenceNumber ? String(meta.referenceNumber) : undefined,
+          invoiceNumber: meta.invoiceNumber ? String(meta.invoiceNumber) : undefined,
+        });
+      } else if (notifType.includes('withdrawal') || notifType.includes('refund')) {
+        ok = await this.emailService.sendFinancialTransactionEmail(email, {
+          name,
+          kind: notifType.includes('refund') ? 'refund' : 'withdrawal',
+          title: resolvedTitle,
+          message: resolvedMessage,
+          amount: meta.amount !== undefined ? Number(meta.amount) : undefined,
+          statusLabel: meta.status ? String(meta.status) : undefined,
+          referenceId: meta.withdrawalId || meta.refundId || meta.paymentId,
+        });
+      } else if (notifType.includes('dispute')) {
+        ok = await this.emailService.sendDisputeUpdateEmail(email, {
+          name,
+          title: resolvedTitle,
+          message: resolvedMessage,
+          disputeId: meta.disputeId ? String(meta.disputeId) : undefined,
+          statusLabel: meta.status ? String(meta.status) : undefined,
+          decisionSummary: meta.decision ? String(meta.decision) : undefined,
+        });
+      } else if (notifType.includes('verification') || notifType.includes('provider_approved') || notifType.includes('provider_rejected')) {
+        ok = await this.emailService.sendProviderVerificationEmail(email, {
+          name,
+          approved: !notifType.includes('reject') && meta.approved !== false,
+          reason: meta.reason ? String(meta.reason) : undefined,
+        });
+      } else if (notifType.includes('booking') || notifType.includes('request') || requestId) {
+        ok = await this.emailService.sendBookingStatusEmail(email, {
+          name,
+          title: resolvedTitle,
+          message: resolvedMessage,
+          statusLabel: meta.status ? String(meta.status) : undefined,
+          serviceTitle: meta.serviceTitle ? String(meta.serviceTitle) : undefined,
+          requestId: requestId || (meta.requestId ? String(meta.requestId) : undefined),
+          counterpartyName: meta.counterpartyName ? String(meta.counterpartyName) : undefined,
+          scheduledAt: meta.scheduledAt ? String(meta.scheduledAt) : undefined,
+          address: meta.address ? String(meta.address) : undefined,
+        });
+      } else {
+        ok = await this.emailService.sendNotificationEmail(
+          email,
+          resolvedTitle,
+          resolvedMessage,
+          name,
+        );
+      }
+
       return { delivered: ok };
     }
 

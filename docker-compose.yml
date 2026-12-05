@@ -99,6 +99,19 @@ services:
       OMBALA_BASE_URL: ${OMBALA_BASE_URL:-https://api.useombala.ao}
       OMBALA_API_TOKEN: ${OMBALA_API_TOKEN:-configure_ombala_token}
       OMBALA_FROM: ${OMBALA_FROM:-900000000}
+      GPAY_API_URL: ${GPAY_API_URL:-https://paypay-gateway.gpaygo.com/}
+      GPAY_API_KEY: ${GPAY_API_KEY:-}
+      GPAY_REDIRECT_URL: ${GPAY_REDIRECT_URL:-}
+      GPAY_WEBHOOK_SECRET_KEY: ${GPAY_WEBHOOK_SECRET_KEY:-}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      CLOUDINARY_BASE_FOLDER: ${CLOUDINARY_BASE_FOLDER:-autonomous}
+      BREVO_API_URL: ${BREVO_API_URL:-https://api.brevo.com/v3/smtp/email}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_SENDER_EMAIL: ${BREVO_SENDER_EMAIL:-noreply@autonomous.ao}
+      BREVO_SENDER_NAME: ${BREVO_SENDER_NAME:-Autonomous}
+      BREVO_REPLY_TO_EMAIL: ${BREVO_REPLY_TO_EMAIL:-}
       RUN_MIGRATIONS: ${RUN_MIGRATIONS:-true}
     depends_on:
       postgres:

@@ -514,7 +514,10 @@ export class VirtualCardService {
 
   verifyWebhookSignature(payload: unknown, signature?: string): boolean {
     if (!signature) return false;
-    const secret = env.GPAY_WEBHOOK_SECRET || 'gpay-dev-webhook-secret';
+    const secret =
+      process.env.GPAY_WEBHOOK_SECRET_KEY ||
+      env.GPAY_WEBHOOK_SECRET_KEY ||
+      'gpaygo-dev-webhook-secret';
     const expected = crypto
       .createHmac('sha256', secret)
       .update(JSON.stringify(payload))

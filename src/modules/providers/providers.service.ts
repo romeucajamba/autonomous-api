@@ -471,6 +471,10 @@ export class ProvidersService {
 
     await this.repository.deletePost(postId);
 
+    if (post.imageUrl && this.imageUploadService) {
+      await this.imageUploadService.deleteImageByUrl(post.imageUrl);
+    }
+
     await this.auditService.log({
       userId: currentUser.sub,
       action: 'PROVIDER_POST_DELETED',
@@ -530,6 +534,10 @@ export class ProvidersService {
     }
 
     await this.repository.deleteCertificate(certId);
+
+    if (cert.fileUrl && this.documentUploadService) {
+      await this.documentUploadService.deleteDocumentByUrl(cert.fileUrl);
+    }
 
     await this.auditService.log({
       userId: currentUser.sub,

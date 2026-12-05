@@ -60,11 +60,13 @@ export class NotificationsService {
 
         let targetEmail = input.email;
         let targetPhone = input.phone;
+        let targetName: string | undefined;
 
         if ((input.sendEmail || input.critical) && (!targetEmail || !targetPhone) && this.repository.findUserContact) {
           const contact = await this.repository.findUserContact(input.userId);
           targetEmail = targetEmail || contact?.email || undefined;
           targetPhone = targetPhone || contact?.phone || undefined;
+          targetName = contact?.name || undefined;
         }
 
         // Envio por email (quando fornecido email, sendEmail=true ou ação crítica)
@@ -73,6 +75,9 @@ export class NotificationsService {
             type: 'email',
             userId: input.userId,
             email: targetEmail,
+            name: targetName,
+            notificationType: input.type,
+            data: input.data,
             subject: `[Autonomous] ${input.title}`,
             message: input.body,
             title: input.title,

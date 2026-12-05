@@ -224,6 +224,12 @@ function resolveSuccessSchema(routePath: string, method: string): SwaggerSchemaO
         }
       : ref('InvoiceResponse');
   }
+  if (routePath === '/payments/requests/{requestId}/gpay-reference') {
+    return ref('ProviderReferenceCreatedResponse');
+  }
+  if (routePath === '/payments/requests/{requestId}/reference') {
+    return ref('RequestPaymentReferenceResponse');
+  }
   if (routePath === '/payments' && m === 'post') return ref('PaymentCreatedResponse');
   if (routePath === '/payments' && m === 'get') return ref('PaginatedPaymentsResponse');
   if (routePath === '/payments/{id}' && m === 'get') return ref('PaymentResponse');
@@ -378,6 +384,23 @@ function resolveSuccessSchema(routePath: string, method: string): SwaggerSchemaO
     };
   }
 
+  // --- Ficheiros & Media (Cloudinary) ---
+  if (routePath === '/files/image' && m === 'post') {
+    return wrapAction('file', 'UploadedFileResponse', 'Imagem guardada com sucesso.');
+  }
+  if (routePath === '/files/document' && m === 'post') {
+    return wrapAction('file', 'UploadedFileResponse', 'Documento guardado com sucesso.');
+  }
+  if (routePath === '/files/info' && m === 'get') {
+    return wrapAction('file', 'CloudinaryFileInfoResponse', 'Informações do ficheiro obtidas com sucesso.');
+  }
+  if (routePath === '/files/replace' && m === 'put') {
+    return wrapAction('file', 'UploadedFileResponse', 'Ficheiro alterado com sucesso.');
+  }
+  if (routePath === '/files' && m === 'delete') {
+    return ref('CloudinaryDeleteResponse');
+  }
+
   // --- Segurança, Antifraude & Conformidade ---
   if (routePath === '/security/privacy/policy') return ref('PrivacyPolicyResponse');
   if (routePath === '/security/privacy/my-data') {
@@ -455,6 +478,7 @@ function canTriggerConflict(routePath: string, method: string): boolean {
       routePath === '/requests/auto-match' ||
       routePath === '/requests/urgent' ||
       routePath === '/payments' ||
+      routePath === '/payments/requests/{requestId}/gpay-reference' ||
       routePath === '/payments/coupons' ||
       routePath === '/disputes' ||
       routePath === '/reviews' ||

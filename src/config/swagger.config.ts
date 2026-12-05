@@ -47,7 +47,7 @@ export const SWAGGER_TAGS: ReadonlyArray<{ name: string; description: string }> 
   {
     name: 'Pagamentos, Cupões & Faturação',
     description:
-      'Pagamentos com escrow (carteira, cartão virtual, GPAY/Multicaixa, transferência), cálculo automático de comissão, libertação ao prestador, cupões promocionais e emissão automática de faturas/recibos',
+      'Pagamentos exclusivos por referência GpayGo (envie apenas amount e payment_method="reference"), geração de transaction_id único (AUT0N0M0S...), webhook de confirmação com crédito automático na carteira digital do prestador, cupões promocionais e faturação automática',
   },
   {
     name: 'Carteira Digital (Wallet)',
@@ -103,6 +103,11 @@ export const SWAGGER_TAGS: ReadonlyArray<{ name: string; description: string }> 
     name: 'Segurança, Antifraude & Conformidade',
     description:
       'Alertas antifraude (identidade duplicada, multi-conta por dispositivo/IP, abuso de pedidos), ledger financeiro imutável com hash-chain SHA-256, política de retenção e conformidade legal (Lei n.º 22/11)',
+  },
+  {
+    name: 'Ficheiros & Media (Cloudinary)',
+    description:
+      'Upload (guardar), leitura de metadados, substituição (alterar) e remoção (apagar) de imagens e documentos no Cloudinary via Multer, devolvendo URLs seguras para persistência na base de dados',
   },
   {
     name: 'Saúde do Sistema',

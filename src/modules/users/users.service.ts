@@ -257,7 +257,7 @@ export class UsersService {
     });
 
     if (previousAvatar && previousAvatar !== uploaded.url) {
-      await this.imageUploadService.deleteLocalFileByUrl(previousAvatar);
+      await this.imageUploadService.deleteImageByUrl(previousAvatar);
     }
 
     await this.auditService.log({
@@ -337,7 +337,7 @@ export class UsersService {
     }
 
     if (user.profile?.avatarUrl && this.imageUploadService) {
-      await this.imageUploadService.deleteLocalFileByUrl(user.profile.avatarUrl);
+      await this.imageUploadService.deleteImageByUrl(user.profile.avatarUrl);
     }
 
     await this.usersRepository.softDeleteGdpr(userId);

@@ -116,21 +116,27 @@ export const envSchema = z
     OMBALA_API_TOKEN: z.string().min(1, 'A variável OMBALA_API_TOKEN é obrigatória.'),
     OMBALA_FROM: z.string().min(1, 'A variável OMBALA_FROM é obrigatória.'),
 
-    // 12. Email OTP, Login Social (Google), Uploads & Verificação Externa
-    EMAIL_PROVIDER_URL: z.string().optional().default(''),
-    EMAIL_PROVIDER_API_KEY: z.string().optional().default(''),
-    EMAIL_FROM: z.string().optional().default('noreply@autonomous.ao'),
+    // 12. Email Transacional (Brevo), Login Social (Google), Uploads (Cloudinary) & Verificação Externa
+    BREVO_API_URL: z.string().optional().default('https://api.brevo.com/v3/smtp/email'),
+    BREVO_API_KEY: z.string().optional().default(''),
+    BREVO_SENDER_EMAIL: z.string().optional().default('noreply@autonomous.ao'),
+    BREVO_SENDER_NAME: z.string().optional().default('Autonomous'),
+    BREVO_REPLY_TO_EMAIL: z.string().optional().default(''),
     GOOGLE_CLIENT_ID: z.string().optional().default(''),
     UPLOADS_DIR: z.string().optional().default('uploads'),
+    CLOUDINARY_CLOUD_NAME: z.string().optional().default(''),
+    CLOUDINARY_API_KEY: z.string().optional().default(''),
+    CLOUDINARY_API_SECRET: z.string().optional().default(''),
+    CLOUDINARY_BASE_FOLDER: z.string().optional().default('autonomous'),
     VERIFICATION_PROVIDER_URL: z.string().optional().default(''),
     VERIFICATION_PROVIDER_API_KEY: z.string().optional().default(''),
     VERIFICATION_PROVIDER_NAME: z.string().optional().default('manual_review'),
 
-    // 13. Gateway de Pagamento (GPAY / Externo), Push & Limites de Saque
-    GPAY_API_URL: z.string().optional().default(''),
+    // 13. Gateway de Pagamento GpayGo (Único gateway oficial de pagamentos), Push & Limites
+    GPAY_API_URL: z.string().optional().default('https://paypay-gateway.gpaygo.com/'),
     GPAY_API_KEY: z.string().optional().default(''),
-    GPAY_MERCHANT_ID: z.string().optional().default(''),
-    GPAY_WEBHOOK_SECRET: z.string().optional().default('gpay-dev-webhook-secret'),
+    GPAY_REDIRECT_URL: z.string().optional().default(''),
+    GPAY_WEBHOOK_SECRET_KEY: z.string().optional().default(''),
     PUSH_PROVIDER_URL: z.string().optional().default(''),
     PUSH_PROVIDER_API_KEY: z.string().optional().default(''),
     WITHDRAWAL_AUTO_APPROVE_MAX: z.coerce.number().int().nonnegative().default(50000),

@@ -4,10 +4,13 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -149,24 +152,161 @@ export class ValidateCouponDto {
   categoryId?: string;
 }
 
-export class GpayWebhookDto {
-  @ApiProperty({ example: 'GPAY-12345678' })
+export class GpayWebhookCustomerDto {
+  @ApiPropertyOptional({ example: 'cajamba-teste' })
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional({ example: 'romeucajambateste@gmail.com' })
+  @IsOptional()
+  @IsString()
+  email?: string;
+
+  @ApiPropertyOptional({ example: '943558106' })
+  @IsOptional()
+  @IsString()
+  phone?: string;
+}
+
+export class GpayWebhookReferenceDto {
+  @ApiPropertyOptional({ example: null, nullable: true })
+  @IsOptional()
+  @IsString()
+  nib?: string | null;
+
+  @ApiPropertyOptional({ example: '11424' })
+  @IsOptional()
+  @IsString()
+  entity?: string;
+
+  @ApiPropertyOptional({ example: '2026-10-09T10:08:59' })
+  @IsOptional()
+  @IsString()
+  dueDate?: string;
+
+  @ApiPropertyOptional({ example: '833127208' })
+  @IsOptional()
+  @IsString()
+  referenceNumber?: string;
+}
+
+export class GpayWebhookDataDto {
+  @ApiProperty({ example: 'MP8W0U826', description: 'Identificador único da transação enviado na criação' })
   @IsString()
   @IsNotEmpty()
-  transactionId!: string;
+  transaction_id!: string;
 
-  @ApiProperty({ example: 'succeeded', enum: ['succeeded', 'failed', 'canceled'] })
+  @ApiProperty({
+    example: 'paid',
+    description: 'Estado da transação na GpayGo (ex.: paid, succeeded, failed, expired, pending)',
+  })
   @IsString()
-  @IsIn(['succeeded', 'failed', 'canceled'])
-  status!: 'succeeded' | 'failed' | 'canceled';
+  @IsNotEmpty()
+  status!: string;
 
-  @ApiPropertyOptional({ example: 20000 })
+  @ApiPropertyOptional({ example: 19000 })
   @IsOptional()
   @Type(() => Number)
-  @IsInt()
+  @IsNumber()
   amount?: number;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: GpayWebhookCustomerDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => GpayWebhookCustomerDto)
+  customer?: GpayWebhookCustomerDto;
+
+  @ApiPropertyOptional({
+    example: '{"referenceNumber":"833127208","dueDate":"2026-10-09T10:08:59","entity":"11424","nib":null}',
+  })
+  @IsOptional()
+  metadata?: string | Record<string, unknown> | null;
+
+  @ApiPropertyOptional({ type: GpayWebhookReferenceDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => GpayWebhookReferenceDto)
+  reference?: GpayWebhookReferenceDto;
+
+  @ApiPropertyOptional({ example: 1500 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  fee_amount?: number;
+
+  @ApiPropertyOptional({ example: 1200 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  net_amount?: number;
+
+  @ApiPropertyOptional({ example: 2700 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  gross_amount?: number;
+
+  @ApiPropertyOptional({ example: 'reference' })
+  @IsOptional()
+  @IsString()
+  payment_method?: string;
+
+  @ApiPropertyOptional({ example: 1200 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  account_balance?: number;
+
+  @ApiPropertyOptional({ example: 2700 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  original_amount?: number;
+
+  @ApiPropertyOptional({ example: 'https://api.gpaygo.com/necessity/transactions/MP8W0U826' })
+  @IsOptional()
+  @IsString()
+  verification_url?: string;
+}
+
+export class GpayWebhookDto {
+  @ApiPropertyOptional({
+    example: 'transaction.updated',
+    description: 'Nome do evento enviado pelo webhook GpayGo',
+  })
+  @IsOptional()
+  @IsString()
+  event?: string;
+
+  @ApiPropertyOptional({
+    type: GpayWebhookDataDto,
+    description: 'Payload oficial do evento GpayGo',
+  })
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => GpayWebhookDataDto)
+  data?: GpayWebhookDataDto;
+
+  // Campos opcionais de compatibilidade retroativa (formato plano legado)
+  @ApiPropertyOptional({ example: 'YP8P5P3Y0', description: 'Compatibilidade legada (preferir data.transaction_id)' })
+  @IsOptional()
+  @IsString()
+  transactionId?: string;
+
+  @ApiPropertyOptional({ example: 'succeeded', description: 'Compatibilidade legada (preferir data.status)' })
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @ApiPropertyOptional({ example: 19000 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  amount?: number;
+
+  @ApiPropertyOptional({ example: '534265764' })
   @IsOptional()
   @IsString()
   reference?: string;

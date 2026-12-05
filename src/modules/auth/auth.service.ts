@@ -526,6 +526,12 @@ export class AuthService {
       ipAddress,
     });
 
+    if (activatedUser.email && this.emailService?.sendWelcomeEmail) {
+      this.emailService
+        .sendWelcomeEmail(activatedUser.email, activatedUser.name, activatedUser.role)
+        .catch(() => {});
+    }
+
     const {
       passwordHash: _,
       twoFactorSecret: __,

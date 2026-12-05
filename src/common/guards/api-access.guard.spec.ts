@@ -95,8 +95,15 @@ describe('ApiAccessGuard', () => {
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
 
-  it('deve permitir webhook GPAY assinado por HMAC e bloquear webhook sem assinatura nem token', async () => {
+  it('deve permitir webhook GPAY com webhook-secret-key ou x-gpay-signature e bloquear sem autenticação', async () => {
     const guard = new ApiAccessGuard(mockConfig);
+
+    const gpaySecretCtx = createHttpContext({
+      method: 'POST',
+      url: '/payments/webhooks/gpay',
+      headers: { 'webhook-secret-key': 'gpaygo_webhook_secret_from_panel' },
+    });
+    await expect(guard.canActivate(gpaySecretCtx)).resolves.toBe(true);
 
     const signedCtx = createHttpContext({
       method: 'POST',

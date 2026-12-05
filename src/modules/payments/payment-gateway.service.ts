@@ -4,133 +4,286 @@ import axios from 'axios';
 import { env } from '../../config/env.config.js';
 
 export interface GatewayChargeInput {
-  paymentMethod: 'gpay_multicaixa' | 'gpay_reference' | 'bank_transfer';
+  paymentMethod: 'reference';
   amount: number;
   currency: string;
-  requestId: string;
+  requestId?: string | null;
   clientName: string;
+  clientPhone?: string | null;
+  clientEmail?: string | null;
   description: string;
+  transactionType?: string;
+  transactionId?: string;
+  redirectUrl?: string;
+}
+
+export interface GpayGoApiResponse {
+  success?: boolean;
+  data?: {
+    id?: string;
+    responseStatus?: {
+      successful?: boolean;
+      status?: string;
+      code?: number;
+      message?: string;
+      source?: string;
+      sourceDetails?: {
+        attempt?: number;
+        type?: string;
+        code?: string;
+        message?: string;
+      };
+      reference?: {
+        referenceNumber?: string;
+        dueDate?: string;
+        entity?: string;
+        nib?: string | null;
+      };
+    };
+  };
+  [key: string]: unknown;
 }
 
 export interface GatewayChargeResult {
-  provider: string;
+  provider: 'gpaygo' | 'gpaygo_sandbox';
   transactionId: string;
   status: 'processing' | 'succeeded' | 'payment_failed';
   paymentInstructions: Record<string, unknown>;
   rawResponse: Record<string, unknown>;
 }
 
+export type NormalizedWebhookStatus = 'succeeded' | 'failed' | 'canceled' | 'pending';
+
 @Injectable()
 export class PaymentGatewayService {
   private readonly logger = new Logger(PaymentGatewayService.name);
 
   /**
-   * Inicia cobrança num gateway externo (GPAY / Multicaixa Express / Transferência)
-   * com fallback automático para modo sandbox quando GPAY_API_URL não está configurado
+   * Gera um transaction_id único iniciado com `AUT0N0M0S` e sufixo variável criptográfico
+   * (ex.: AUT0N0M0S6772K9M4) para cada pagamento GpayGo.
    */
-  async createCharge(input: GatewayChargeInput): Promise<GatewayChargeResult> {
-    const generatedRef =
-      input.paymentMethod === 'bank_transfer'
-        ? `TRF-${crypto.randomInt(10000000, 99999999)}`
-        : `GPAY-${crypto.randomInt(10000000, 99999999)}`;
+  generateGpayTransactionId(): string {
+    const digits = crypto.randomInt(1000, 10000);
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789';
+    const bytes = crypto.randomBytes(4);
+    let suffix = '';
+    for (let i = 0; i < bytes.length; i++) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+    return `AUT0N0M0S${digits}${suffix}`;
+  }
+
+  /**
+   * Normaliza telefone angolano para 9 dígitos (ex.: "+244 943 558 106" -> "943558106")
+   */
+  normalizeCustomerPhone(phone?: string | null): string {
+    if (!phone) return '900000000';
+    const digits = phone.replace(/\D/g, '');
+    if (digits.startsWith('244') && digits.length >= 12) {
+      return digits.slice(3, 12);
+    }
+    if (digits.length >= 9) {
+      return digits.slice(-9);
+    }
+    return digits || '900000000';
+  }
+
+  /**
+   * Normaliza estados retornados pela GpayGo (API ou Webhook) para o domínio interno.
+   * Reconhece variações: Success, Sucess, Sucesso, Concluído, Completed, Paid, Succeeded, Approved.
+   */
+  normalizeGpayStatus(rawStatus?: string | null): NormalizedWebhookStatus {
+    const normalized = (rawStatus || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toLowerCase();
 
     if (
-      input.paymentMethod !== 'bank_transfer' &&
-      env.GPAY_API_URL &&
-      env.GPAY_API_KEY
+      [
+        'paid',
+        'succeeded',
+        'success',
+        'sucess',
+        'sucesso',
+        'concluido',
+        'completed',
+        'approved',
+        'confirmed',
+      ].includes(normalized)
     ) {
-      try {
-        const res = await axios.post(
-          `${env.GPAY_API_URL.replace(/\/$/, '')}/charges`,
-          {
-            merchantId: env.GPAY_MERCHANT_ID || undefined,
-            method: input.paymentMethod,
-            amount: input.amount,
-            currency: input.currency,
-            externalReference: input.requestId,
-            customerName: input.clientName,
-            description: input.description,
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${env.GPAY_API_KEY}`,
-              'Content-Type': 'application/json',
-            },
-            timeout: 8000,
-          },
-        );
+      return 'succeeded';
+    }
+    if (['canceled', 'cancelled', 'cancelado'].includes(normalized)) {
+      return 'canceled';
+    }
+    if (['failed', 'falhado', 'error', 'expired', 'expirado', 'rejected', 'declined'].includes(normalized)) {
+      return 'failed';
+    }
+    return 'pending';
+  }
 
-        const data = res.data || {};
-        const txId = String(data.transactionId || data.reference || generatedRef);
+  /**
+   * Inicia cobrança por referência na GpayGo (https://paypay-gateway.gpaygo.com/)
+   * com cabeçalho `gpay-x-api: Bearer <GPAY_API_KEY>`, mantendo fallback sandbox quando
+   * GPAY_API_KEY não está configurado no ambiente.
+   */
+  async createCharge(input: GatewayChargeInput): Promise<GatewayChargeResult> {
+    const apiUrl = (process.env.GPAY_API_URL || env.GPAY_API_URL || '').trim();
+    const apiKey = (process.env.GPAY_API_KEY || env.GPAY_API_KEY || '').trim();
+    const txId = input.transactionId || this.generateGpayTransactionId();
+
+    if (apiUrl && apiKey) {
+      const bearerValue = /^Bearer\s+/i.test(apiKey) ? apiKey : `Bearer ${apiKey}`;
+      const redirectUrl =
+        input.redirectUrl ||
+        (process.env.GPAY_REDIRECT_URL || env.GPAY_REDIRECT_URL || '').trim() ||
+        `${(env.APP_URL || 'http://localhost:3000').replace(/\/$/, '')}/payments/webhooks/gpay`;
+
+      const payload = {
+        amount: input.amount,
+        redirect_url: redirectUrl,
+        customer: {
+          name: (input.clientName || 'Cliente Autonomous').trim(),
+          phone: this.normalizeCustomerPhone(input.clientPhone),
+          email: (input.clientEmail || 'cliente@autonomous.ao').trim(),
+        },
+        description: input.description,
+        payment_method: 'reference',
+        transaction_type: input.transactionType || 'payment',
+        transaction_id: txId,
+      };
+
+      try {
+        const res = await axios.post<GpayGoApiResponse>(apiUrl, payload, {
+          headers: {
+            'gpay-x-api': bearerValue,
+            'Content-Type': 'application/json',
+          },
+          timeout: 15000,
+        });
+
+        const body = res.data || {};
+        const responseStatus = body.data?.responseStatus;
+        const ref = responseStatus?.reference;
+        const gatewayId = body.data?.id || null;
+        const normalizedStatus = this.normalizeGpayStatus(responseStatus?.status);
+
+        const mappedStatus: 'processing' | 'succeeded' | 'payment_failed' =
+          body.success === false ||
+          responseStatus?.successful === false ||
+          normalizedStatus === 'failed'
+            ? 'payment_failed'
+            : normalizedStatus === 'succeeded'
+              ? 'succeeded'
+              : 'processing';
+
+        const dueDate =
+          ref?.dueDate || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
         this.logger.log(
-          `[GPAY_LIVE] Cobrança criada no gateway GPAY (${txId}) para Request ${input.requestId}`,
+          `[GPAYGO_LIVE] Referência gerada na GpayGo | tx=${txId} | entity=${ref?.entity || 'N/A'} | ref=${ref?.referenceNumber || 'N/A'} | status=${responseStatus?.status || mappedStatus} | request=${input.requestId || 'direct'}`,
         );
 
         return {
-          provider: 'gpay',
+          provider: 'gpaygo',
           transactionId: txId,
-          status: data.status === 'succeeded' ? 'succeeded' : 'processing',
+          status: mappedStatus,
           paymentInstructions: {
-            entity: data.entity || '00123',
-            reference: txId,
-            expiresAt:
-              data.expiresAt ||
-              new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+            gateway: 'gpaygo',
+            gatewayId,
+            transactionId: txId,
+            entity: ref?.entity || null,
+            referenceNumber: ref?.referenceNumber || null,
+            reference: ref?.referenceNumber || txId,
+            dueDate,
+            expiresAt: dueDate,
+            amount: input.amount,
+            currency: input.currency,
+            code: responseStatus?.code ?? null,
+            gatewayStatus: responseStatus?.status || 'Pending',
+            message:
+              responseStatus?.message || 'A solicitação foi aceita para processamento.',
           },
-          rawResponse: data,
+          rawResponse: body as Record<string, unknown>,
         };
       } catch (err) {
         this.logger.warn(
-          `[GPAY_FALLBACK] Gateway GPAY indisponível, a emitir referência em modo contingência: ${err instanceof Error ? err.message : String(err)}`,
+          `[GPAYGO_FALLBACK] Gateway GpayGo indisponível ou erro HTTP, a emitir referência em modo contingência: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
 
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    const instructions =
-      input.paymentMethod === 'bank_transfer'
-        ? {
-            bankName: 'BAI / BFA (Conta Escrow Autonomous)',
-            iban: 'AO06004000001234567890123',
-            reference: generatedRef,
-            amount: input.amount,
-            currency: input.currency,
-            expiresAt,
-          }
-        : {
-            gateway: 'gpay_sandbox',
-            entity: '00950',
-            reference: generatedRef,
-            amount: input.amount,
-            currency: input.currency,
-            expiresAt,
-          };
+    const referenceNumber = String(crypto.randomInt(100000000, 999999999));
+    const instructions = {
+      gateway: 'gpaygo_sandbox',
+      gatewayId: crypto.randomUUID(),
+      entity: '11445',
+      referenceNumber,
+      reference: referenceNumber,
+      transactionId: txId,
+      dueDate: expiresAt,
+      expiresAt,
+      amount: input.amount,
+      currency: input.currency,
+      gatewayStatus: 'Pending',
+      message: 'A solicitação foi aceita para processamento (modo sandbox).',
+    };
 
     return {
-      provider: input.paymentMethod === 'bank_transfer' ? 'bank_transfer' : 'gpay_sandbox',
-      transactionId: generatedRef,
+      provider: 'gpaygo_sandbox',
+      transactionId: txId,
       status: 'processing',
       paymentInstructions: instructions,
-      rawResponse: { mode: 'sandbox', reference: generatedRef, instructions },
+      rawResponse: {
+        success: true,
+        mode: 'sandbox',
+        data: {
+          id: instructions.gatewayId,
+          responseStatus: {
+            successful: true,
+            status: 'Pending',
+            code: 101,
+            message: instructions.message,
+            source: 'REF',
+            reference: {
+              referenceNumber,
+              dueDate: expiresAt,
+              entity: '11445',
+            },
+          },
+        },
+        instructions,
+      },
     };
   }
 
   /**
-   * Verifica assinatura HMAC-SHA256 de webhooks recebidos do gateway GPAY
+   * Valida a chave secreta do webhook GpayGo (`req.headers["webhook-secret-key"]`)
+   * contra `GPAY_WEBHOOK_SECRET_KEY` do .env em tempo constante.
    */
-  verifyWebhookSignature(payload: unknown, signature?: string): boolean {
-    if (!signature) return false;
-    const secret = env.GPAY_WEBHOOK_SECRET || 'gpay-dev-webhook-secret';
-    const expected = crypto
-      .createHmac('sha256', secret)
-      .update(JSON.stringify(payload))
-      .digest('hex');
+  verifyWebhookSecretKey(providedSecretKey?: string): boolean {
+    if (!providedSecretKey || !providedSecretKey.trim()) return false;
+    const expected = (
+      process.env.GPAY_WEBHOOK_SECRET_KEY ||
+      env.GPAY_WEBHOOK_SECRET_KEY ||
+      ''
+    ).trim();
+    if (!expected) return false;
 
-    const cleanSig = signature.replace(/^sha256=/i, '');
-    if (cleanSig.length !== expected.length) return false;
-    return crypto.timingSafeEqual(
-      Buffer.from(cleanSig, 'utf8'),
-      Buffer.from(expected, 'utf8'),
-    );
+    const digestProvided = crypto
+      .createHash('sha256')
+      .update(providedSecretKey.trim())
+      .digest();
+    const digestExpected = crypto.createHash('sha256').update(expected).digest();
+    return crypto.timingSafeEqual(digestProvided, digestExpected);
+  }
+
+  /**
+   * Autentica o webhook GpayGo via `webhook-secret-key` (padrão oficial GpayGo).
+   */
+  verifyWebhookAuth(webhookSecretKey?: string): boolean {
+    return this.verifyWebhookSecretKey(webhookSecretKey);
   }
 }

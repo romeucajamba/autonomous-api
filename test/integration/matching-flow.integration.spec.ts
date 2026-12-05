@@ -48,6 +48,10 @@ describe('Integration: Fluxo Crítico de Matching, Orçamento, Agenda e Antifrau
     rating: 4.9,
     reviewCount: 42,
     isAvailable: true,
+    isAvailableNow: true,
+    baseLatitude: -8.916,
+    baseLongitude: 13.188,
+    serviceRadiusKm: 20,
     approvalStatus: 'approved',
     maxConcurrentBookings: 1,
     availability: { blockedDates: [] },
@@ -304,5 +308,62 @@ describe('Integration: Fluxo Crítico de Matching, Orçamento, Agenda e Antifrau
 
     expect(res.body.statusCode).toBe(429);
     expect(res.body.message).toMatch(/demasiadas tentativas|suspensa/i);
+  });
+
+  it('deve selecionar automaticamente o prestador disponível mais próximo por GPS (Haversine) e devolver distanceKm', async () => {
+    const repo = ctx.app.get(BookingsRepository) as any;
+    const farProvider = {
+      ...providerProfile,
+      id: 'prof-far',
+      userId: 'usr-far',
+      name: 'Prestador Distante (Viana)',
+      baseLatitude: -8.903,
+      baseLongitude: 13.374, // ~20 km de Talatona
+      isAvailableNow: true,
+      reviewsReceived: [{ rating: 5 }, { rating: 5 }],
+    };
+    const nearProvider = {
+      ...providerProfile,
+      id: 'prof-near',
+      userId: 'usr-near',
+      name: 'Prestador Próximo (Talatona)',
+      baseLatitude: -8.917,
+      baseLongitude: 13.189, // ~0.2 km do cliente
+      isAvailableNow: true,
+      reviewsReceived: [{ rating: 4.8 }],
+    };
+    const unavailableCloser = {
+      ...providerProfile,
+      id: 'prof-offline',
+      userId: 'usr-offline',
+      name: 'Prestador Indisponível',
+      baseLatitude: -8.916,
+      baseLongitude: 13.188,
+      isAvailableNow: false,
+      reviewsReceived: [{ rating: 5 }],
+    };
+
+    repo.findCandidatesForAutoMatch.mockResolvedValueOnce([
+      farProvider,
+      unavailableCloser,
+      nearProvider,
+    ]);
+
+    const res = await request(ctx.app.getHttpServer())
+      .post('/requests/auto-match')
+      .set('Authorization', `Bearer ${clientToken}`)
+      .send({
+        serviceQuery: 'canalização',
+        description: 'Preciso de canalizador disponível mais próximo agora',
+        location: 'Talatona, Luanda',
+        latitude: -8.916,
+        longitude: 13.188,
+        maxDistanceKm: 15,
+      })
+      .expect(201);
+
+    expect(res.body.matchedProvider.id).toBe('prof-near');
+    expect(res.body.matchedProvider.distanceKm).toBeLessThan(1);
+    expect(res.body.matchedProvider.isAvailableNow).toBe(true);
   });
 });

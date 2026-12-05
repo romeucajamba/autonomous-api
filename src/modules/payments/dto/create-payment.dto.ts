@@ -1,62 +1,53 @@
-import {
-  IsBoolean,
-  IsIn,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  MaxLength,
-} from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsIn, IsInt, IsNotEmpty, IsString, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import { ApiProperty } from '@nestjs/swagger';
 
 export class CreatePaymentDto {
   @ApiProperty({
-    example: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
-    description: 'UUID da solicitação de serviço (Request) a pagar',
+    example: 19000,
+    description: 'Valor do pagamento em Kwanzas (AOA).',
+    minimum: 100,
   })
-  @IsString()
-  @IsNotEmpty({ message: 'O requestId da solicitação é obrigatório.' })
-  requestId!: string;
+  @Type(() => Number)
+  @IsInt({ message: 'O valor (amount) deve ser um número inteiro em AOA.' })
+  @Min(100, { message: 'O valor mínimo de pagamento é 100 AOA.' })
+  amount!: number;
 
   @ApiProperty({
-    example: 'wallet',
-    description: 'Método de pagamento escolhido',
-    enum: ['wallet', 'card', 'bank_transfer', 'gpay_multicaixa', 'gpay_reference'],
+    example: 'reference',
+    description: 'Método de pagamento GpayGo (apenas pagamento por referência suportado).',
+    enum: ['reference'],
+    default: 'reference',
   })
-  @IsString()
-  @IsIn(['wallet', 'card', 'bank_transfer', 'gpay_multicaixa', 'gpay_reference'], {
-    message:
-      'Método de pagamento inválido. Utilize: wallet, card, bank_transfer, gpay_multicaixa ou gpay_reference.',
+  @IsString({ message: 'O payment_method deve ser uma string.' })
+  @IsNotEmpty({ message: 'O payment_method é obrigatório.' })
+  @IsIn(['reference'], {
+    message: 'Método de pagamento inválido. Utilize exclusivamente: reference (GpayGo).',
   })
-  paymentMethod!:
-    | 'wallet'
-    | 'card'
-    | 'bank_transfer'
-    | 'gpay_multicaixa'
-    | 'gpay_reference';
+  payment_method!: 'reference';
+}
 
-  @ApiPropertyOptional({
-    example: 'd290f1ee-6c54-4b01-90e6-d701748f0851',
-    description: 'UUID do cartão/carteira virtual a debitar (quando aplicável)',
+export class GenerateProviderReferenceDto {
+  @ApiProperty({
+    example: 19000,
+    description: 'Valor final do serviço concluído em Kwanzas (AOA).',
+    minimum: 100,
   })
-  @IsOptional()
-  @IsString()
-  cardId?: string;
+  @Type(() => Number)
+  @IsInt({ message: 'O valor (amount) deve ser um número inteiro em AOA.' })
+  @Min(100, { message: 'O valor mínimo para emissão de referência é 100 AOA.' })
+  amount!: number;
 
-  @ApiPropertyOptional({
-    example: false,
-    description: 'Indica se o serviço é urgente (adiciona taxa de urgência de 15%)',
-    default: false,
+  @ApiProperty({
+    example: 'reference',
+    description: 'Método de pagamento GpayGo (apenas pagamento por referência suportado).',
+    enum: ['reference'],
+    default: 'reference',
   })
-  @IsOptional()
-  @IsBoolean()
-  isUrgent?: boolean = false;
-
-  @ApiPropertyOptional({
-    example: 'PROMO20',
-    description: 'Código de cupão/desconto promocional (opcional)',
+  @IsString({ message: 'O payment_method deve ser uma string.' })
+  @IsNotEmpty({ message: 'O payment_method é obrigatório.' })
+  @IsIn(['reference'], {
+    message: 'Método de pagamento inválido. Utilize exclusivamente: reference (GpayGo).',
   })
-  @IsOptional()
-  @IsString()
-  @MaxLength(50)
-  couponCode?: string;
+  payment_method!: 'reference';
 }

@@ -14,7 +14,7 @@ import { PaymentGatewayService } from './payment-gateway.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { FinancialAuditService } from '../security/financial-audit.service.js';
-import { CreatePaymentDto } from './dto/create-payment.dto.js';
+import { CreatePaymentDto, GenerateProviderReferenceDto } from './dto/create-payment.dto.js';
 import { QueryPaymentsDto } from './dto/query-payments.dto.js';
 import {
   CreateCouponDto,
@@ -104,31 +104,64 @@ export class PaymentsService {
   }
 
   /**
-   * Efetua ou inicia o pagamento de uma solicitação de serviço (suporta cupões, GPAY, transferência, cartão e carteira)
+   * Extrai os dados estruturados da referência GpayGo a partir de um Payment armazenado
    */
-  async createPayment(
-    dto: CreatePaymentDto,
+  private extractPaymentReferenceInfo(payment: any, request?: { gpayTransactionId?: string | null }) {
+    const raw = (payment?.gatewayResponse || {}) as any;
+    const refFromLive = raw?.data?.responseStatus?.reference;
+    const refFromSandbox = raw?.instructions;
+    const txId =
+      request?.gpayTransactionId ||
+      payment?.gpayTransactionId ||
+      refFromSandbox?.transactionId ||
+      null;
+
+    return {
+      gateway: payment.gatewayProvider || 'gpaygo',
+      gatewayId: raw?.data?.id || null,
+      transactionId: txId,
+      entity: refFromLive?.entity || refFromSandbox?.entity || null,
+      referenceNumber:
+        refFromLive?.referenceNumber ||
+        refFromSandbox?.referenceNumber ||
+        txId ||
+        null,
+      dueDate: refFromLive?.dueDate || refFromSandbox?.dueDate || refFromSandbox?.expiresAt || null,
+      amount: payment.amount,
+      currency: payment.currency || 'AOA',
+      status: payment.status,
+      escrowStatus: payment.escrowStatus,
+    };
+  }
+
+  /**
+   * Fluxo oficial pós-serviço: depois de terminar o serviço (`completed`), o PRESTADOR
+   * cria uma referência de pagamento GpayGo para o cliente efetuar o pagamento.
+   */
+  async generateProviderPaymentReference(
+    requestId: string,
+    dto: GenerateProviderReferenceDto,
     currentUser: JwtPayload,
     ipAddress?: string,
   ) {
-    const request = await this.repository.findRequestById(dto.requestId);
+    const request = await this.repository.findRequestById(requestId);
     if (!request) {
       throw new NotFoundException('Solicitação de serviço não encontrada.');
     }
 
-    const isClient =
-      request.client.userId === currentUser.sub ||
-      request.clientId === currentUser.profileId;
+    const isProvider =
+      request.provider?.userId === currentUser.sub ||
+      request.providerId === currentUser.profileId;
 
-    if (!isClient && currentUser.role !== Role.ADMIN) {
+    if (!isProvider && currentUser.role !== Role.ADMIN) {
       throw new ForbiddenException(
-        'Acesso negado: apenas o cliente contratante pode efetuar o pagamento desta solicitação.',
+        'Apenas o prestador atribuído a este serviço pode gerar a referência de pagamento para o cliente.',
       );
     }
 
-    if (request.status === 'cancelled' || request.status === 'rejected') {
+    if (request.status !== 'completed') {
       throw new BadRequestException(
-        `Não é possível pagar uma solicitação com estado "${request.status}".`,
+        `O serviço deve ser marcado como concluído (completed) antes de gerar a referência de pagamento (estado atual: ${request.status}).`,
       );
     }
 
@@ -136,130 +169,425 @@ export class PaymentsService {
     if (existingPayment && existingPayment.status === 'succeeded') {
       throw new ConflictException('Esta solicitação de serviço já foi paga.');
     }
-    if (existingPayment) {
-      throw new ConflictException(
-        `Já existe um pagamento (${existingPayment.status}) associado a esta solicitação.`,
-      );
+
+    // Idempotência: se já existe uma referência ativa pendente, devolve os mesmos dados
+    const existingGpayTxId =
+      request.gpayTransactionId || (existingPayment as any)?.gpayTransactionId;
+    if (existingPayment && existingPayment.status === 'processing' && existingGpayTxId) {
+      const existingRef = this.extractPaymentReferenceInfo(existingPayment, request);
+      return {
+        message: 'Já existe uma referência de pagamento ativa para esta solicitação.',
+        payment: existingPayment,
+        paymentReference: existingRef,
+        paymentInstructions: existingRef,
+      };
     }
 
-    const agreedAmount = request.agreedAmount ?? request.priceAmount ?? 0;
-    if (agreedAmount <= 0) {
+    const agreedAmount = dto.amount;
+    if (!agreedAmount || agreedAmount <= 0) {
       throw new BadRequestException(
-        'O valor acordado da solicitação deve ser superior a 0 para processar o pagamento.',
+        'Informe o valor final do serviço (amount > 0) para gerar a referência de pagamento.',
       );
     }
 
-    const isUrgent = Boolean(dto.isUrgent ?? request.isUrgent);
+    const isUrgent = Boolean(request.isUrgent);
     const urgentBonus = isUrgent
       ? Math.round(agreedAmount * PaymentsService.URGENT_BONUS_RATE)
       : 0;
-
     const grossTotal = agreedAmount + urgentBonus;
 
-    let couponId: string | undefined;
-    let couponCode: string | undefined;
-    let discountAmount = 0;
-
-    if (dto.couponCode) {
-      const resolved = await this.resolveCouponDiscount(
-        dto.couponCode,
-        grossTotal,
-        request.client.userId || currentUser.sub,
-        (request as any).categoryId,
-      );
-      couponId = resolved.coupon.id;
-      couponCode = resolved.coupon.code;
-      discountAmount = resolved.discountAmount;
-    }
-
-    const clientTotal = Math.max(1, grossTotal - discountAmount);
+    const clientTotal = Math.max(1, grossTotal);
     const serviceFee = Math.round(agreedAmount * PaymentsService.PLATFORM_FEE_RATE);
-    const requestFee = 0;
-    const platformNet = serviceFee + requestFee;
+    const platformNet = serviceFee;
     const providerNet = Math.max(0, grossTotal - platformNet);
 
-    const isInstantWallet =
-      dto.paymentMethod === 'wallet' || dto.paymentMethod === 'card';
-    const txRef = `pay_${crypto.randomBytes(12).toString('hex')}`;
+    const clientWithUser = request.client as
+      | { phone?: string | null; user?: { email?: string | null; phone?: string | null } }
+      | undefined;
 
-    let gpayRef: string | undefined;
-    let gatewayProvider: string = isInstantWallet ? 'internal_wallet' : 'gpay_sandbox';
+    let gpayRef: string;
+    let gatewayProvider = 'gpaygo_sandbox';
     let gatewayResponse: Record<string, unknown> | undefined;
-    let paymentInstructions: Record<string, unknown> | undefined;
-    let paymentStatus: string = isInstantWallet ? 'succeeded' : 'processing';
+    let paymentInstructions: Record<string, unknown>;
+    let paymentStatus = 'processing';
 
-    if (!isInstantWallet) {
-      if (this.gatewayService) {
-        const charge = await this.gatewayService.createCharge({
-          paymentMethod: dto.paymentMethod as
-            | 'gpay_multicaixa'
-            | 'gpay_reference'
-            | 'bank_transfer',
-          amount: clientTotal,
-          currency: request.currency || 'AOA',
-          requestId: request.id,
-          clientName: request.clientName || currentUser.name || 'Cliente',
-          description: `Serviço: ${request.serviceName}`,
-        });
-        gpayRef = charge.transactionId;
-        gatewayProvider = charge.provider;
-        gatewayResponse = charge.rawResponse;
-        paymentInstructions = charge.paymentInstructions;
-        paymentStatus = charge.status;
-      } else {
-        gpayRef = dto.paymentMethod.startsWith('gpay_')
-          ? `GPAY-${crypto.randomInt(10000000, 99999999)}`
-          : `TRF-${crypto.randomInt(10000000, 99999999)}`;
-      }
+    if (this.gatewayService) {
+      const charge = await this.gatewayService.createCharge({
+        paymentMethod: dto.payment_method,
+        amount: clientTotal,
+        currency: request.currency || 'AOA',
+        requestId: request.id,
+        clientName: request.clientName || request.client?.name || 'Cliente',
+        clientPhone: clientWithUser?.phone || clientWithUser?.user?.phone || undefined,
+        clientEmail: clientWithUser?.user?.email || undefined,
+        description: `Serviço concluído: ${request.serviceName}`,
+        transactionType: 'payment',
+      });
+      gpayRef = charge.transactionId;
+      gatewayProvider = charge.provider;
+      gatewayResponse = charge.rawResponse;
+      paymentInstructions = charge.paymentInstructions;
+      paymentStatus = charge.status;
+    } else {
+      gpayRef = `AUT0N0M0S${crypto.randomInt(1000, 10000)}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      paymentInstructions = {
+        gateway: 'gpaygo_sandbox',
+        entity: '11445',
+        referenceNumber: String(crypto.randomInt(100000000, 999999999)),
+        transactionId: gpayRef,
+        amount: clientTotal,
+        currency: request.currency || 'AOA',
+        dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      };
+      gatewayResponse = { mode: 'sandbox', instructions: paymentInstructions };
     }
 
-    const payment = await this.repository.createPaymentTransaction({
+    const txData = {
       requestId: request.id,
       clientId: request.clientId,
-      clientUserId: request.client.userId || currentUser.sub,
+      clientUserId: request.client?.userId || request.clientId,
       providerId: request.providerId,
       amount: clientTotal,
       currency: request.currency || 'AOA',
       status: paymentStatus,
-      stripePaymentIntentId: txRef,
-      paymentMethod: dto.paymentMethod,
+      stripePaymentIntentId: gpayRef,
+      paymentMethod: dto.payment_method,
       gpayTransactionId: gpayRef,
       paidAt: paymentStatus === 'succeeded' ? new Date() : null,
       isUrgent,
       escrowStatus: 'held',
       agreedAmount,
-      requestFee,
+      requestFee: 0,
       serviceFee,
       urgentBonus,
       providerNet,
       platformNet,
-      debitWallet: isInstantWallet,
-      cardId: dto.cardId,
-      couponId,
-      couponCode,
-      discountAmount,
+      debitWallet: false,
+      discountAmount: 0,
       gatewayProvider,
       gatewayResponse,
       serviceName: request.serviceName,
       clientName: request.clientName,
       providerName: request.providerName,
-    });
+    };
 
-    if (this.notificationsService && request.provider?.userId) {
+    const payment =
+      existingPayment && this.repository.replaceFailedPaymentTransaction
+        ? await this.repository.replaceFailedPaymentTransaction(existingPayment.id, txData)
+        : await this.repository.createPaymentTransaction(txData);
+
+    const paymentReference = {
+      ...this.extractPaymentReferenceInfo(payment, { gpayTransactionId: gpayRef }),
+      transactionId: gpayRef,
+      entity: (paymentInstructions.entity as string | null) ?? null,
+      referenceNumber:
+        (paymentInstructions.referenceNumber as string | null) ??
+        (paymentInstructions.reference as string | null) ??
+        gpayRef,
+      dueDate:
+        (paymentInstructions.dueDate as string | null) ??
+        (paymentInstructions.expiresAt as string | null) ??
+        null,
+      gatewayId: (paymentInstructions.gatewayId as string | null) ?? null,
+    };
+
+    // Notifica imediatamente o cliente com Entidade, Referência, Valor e Validade para pagar
+    if (this.notificationsService && request.client?.userId) {
       await this.notificationsService.notifyUser({
-        userId: request.provider.userId,
-        type: 'payment_update',
-        title:
-          paymentStatus === 'succeeded'
-            ? 'Pagamento recebido em garantia (Escrow)'
-            : 'Pagamento iniciado pelo cliente',
-        body: `Pagamento de ${clientTotal} ${payment.currency} referente a "${request.serviceName}" registado (${paymentStatus}).`,
-        data: { paymentId: payment.id, requestId: request.id },
+        userId: request.client.userId,
+        type: 'payment_reference_ready',
+        title: `Referência de pagamento disponível — ${request.serviceName}`,
+        body: `O prestador concluiu o serviço e emitiu a referência GpayGo: Entidade ${paymentReference.entity || 'N/A'} | Ref. ${paymentReference.referenceNumber} | Valor ${clientTotal} ${payment.currency}.`,
+        email: clientWithUser?.user?.email || undefined,
+        phone: clientWithUser?.phone || clientWithUser?.user?.phone || undefined,
+        critical: true,
+        data: {
+          paymentId: payment.id,
+          requestId: request.id,
+          ...paymentReference,
+        },
       });
     }
 
     this.logger.log(
-      `[PAYMENT_CREATED] Pagamento ${payment.id} (${clientTotal} ${payment.currency}, desconto: ${discountAmount}) criado via ${dto.paymentMethod} para Request ${request.id} | Status: ${payment.status} | IP: ${ipAddress || 'unknown'}`,
+      `[GPAY_PROVIDER_REF] Prestador ${currentUser.sub} gerou referência ${paymentReference.referenceNumber} (Entidade: ${paymentReference.entity || 'N/A'}, tx: ${gpayRef}) para Request ${request.id} (${clientTotal} ${payment.currency}) | IP: ${ipAddress || 'unknown'}`,
+    );
+
+    await this.auditService.log({
+      userId: currentUser.sub,
+      action: 'PAYMENT_REFERENCE_GENERATED_BY_PROVIDER',
+      entity: 'Payment',
+      entityId: payment.id,
+      details: {
+        requestId: request.id,
+        transactionId: gpayRef,
+        entity: paymentReference.entity,
+        referenceNumber: paymentReference.referenceNumber,
+        dueDate: paymentReference.dueDate,
+        amount: clientTotal,
+        platformNet,
+        providerNet,
+      },
+      ipAddress,
+    });
+
+    if (this.financialAuditService) {
+      await this.financialAuditService.record({
+        transactionType: 'payment_created',
+        entity: 'Payment',
+        entityId: payment.id,
+        actorUserId: currentUser.sub,
+        targetUserId: request.client?.userId || null,
+        amount: clientTotal,
+        currency: payment.currency,
+        platformFee: platformNet,
+        status: payment.status,
+        ipAddress,
+        metadata: {
+          requestId: request.id,
+          initiatedBy: 'provider',
+          paymentMethod: 'gpay_reference',
+          entity: paymentReference.entity,
+          referenceNumber: paymentReference.referenceNumber,
+        },
+      });
+    }
+
+    return {
+      message:
+        'Referência de pagamento GpayGo gerada com sucesso e enviada ao cliente para liquidação.',
+      payment,
+      paymentReference,
+      paymentInstructions,
+    };
+  }
+
+  /**
+   * Consulta a referência de pagamento GpayGo emitida para uma solicitação (Cliente, Prestador ou Admin)
+   */
+  async getPaymentReferenceForRequest(requestId: string, currentUser: JwtPayload) {
+    const request = await this.repository.findRequestById(requestId);
+    if (!request) {
+      throw new NotFoundException('Solicitação de serviço não encontrada.');
+    }
+
+    const isClient =
+      request.client?.userId === currentUser.sub ||
+      request.clientId === currentUser.profileId;
+    const isProvider =
+      request.provider?.userId === currentUser.sub ||
+      request.providerId === currentUser.profileId;
+    const isStaff =
+      currentUser.role === Role.ADMIN ||
+      currentUser.role === Role.FINANCIAL ||
+      currentUser.role === Role.SUPER_ADMIN;
+
+    if (!isClient && !isProvider && !isStaff) {
+      throw new ForbiddenException(
+        'Acesso negado: apenas o cliente, o prestador do serviço ou a administração podem consultar esta referência.',
+      );
+    }
+
+    const payment = await this.repository.findByRequestId(request.id);
+    if (!payment) {
+      throw new NotFoundException(
+        'Ainda não foi emitida nenhuma referência de pagamento para esta solicitação.',
+      );
+    }
+
+    const paymentReference = this.extractPaymentReferenceInfo(payment, request);
+    return {
+      requestId: request.id,
+      serviceName: request.serviceName,
+      paymentId: payment.id,
+      paymentReference,
+    };
+  }
+
+  /**
+   * Cria um pagamento por referência GpayGo.
+   * O frontend envia exclusivamente `amount` e `payment_method` ("reference").
+   * Os dados do cliente/prestador e da solicitação pendente são resolvidos automaticamente
+   * a partir do utilizador autenticado; o backend gera `transaction_id` único (AUT0N0M0S...).
+   */
+  async createPayment(
+    dto: CreatePaymentDto,
+    currentUser: JwtPayload,
+    ipAddress?: string,
+  ) {
+    if (dto.payment_method !== 'reference') {
+      throw new BadRequestException(
+        'Apenas o método de pagamento por referência GpayGo ("reference") é suportado.',
+      );
+    }
+
+    const authProfile = this.repository.findProfileWithUserByUserId
+      ? await this.repository.findProfileWithUserByUserId(currentUser.sub)
+      : await this.repository.findProfileByUserId(currentUser.sub);
+
+    const profileId = authProfile?.id || currentUser.profileId || null;
+    const isProviderActor = currentUser.role === Role.PROVIDER;
+
+    // Resolve automaticamente a solicitação mais recente ainda não paga do utilizador autenticado
+    let linkedRequest: any = null;
+    if (profileId) {
+      if (isProviderActor && this.repository.findLatestUnpaidRequestForProvider) {
+        linkedRequest = await this.repository.findLatestUnpaidRequestForProvider(profileId);
+      } else if (!isProviderActor && this.repository.findLatestUnpaidRequestForClient) {
+        linkedRequest = await this.repository.findLatestUnpaidRequestForClient(profileId);
+      }
+    }
+
+    const existingPayment = linkedRequest
+      ? await this.repository.findByRequestId(linkedRequest.id)
+      : null;
+
+    if (existingPayment && existingPayment.status === 'succeeded') {
+      throw new ConflictException('Esta solicitação de serviço já foi paga.');
+    }
+
+    const amount = dto.amount;
+    const currency = linkedRequest?.currency || 'AOA';
+    const serviceFee = Math.round(amount * PaymentsService.PLATFORM_FEE_RATE);
+    const platformNet = serviceFee;
+    const providerNet = Math.max(0, amount - platformNet);
+
+    const requestClient = linkedRequest?.client as
+      | { id?: string; userId?: string; name?: string; phone?: string | null; user?: { email?: string | null; phone?: string | null } }
+      | undefined;
+    const authUserObj = (authProfile as any)?.user as
+      | { name?: string | null; email?: string | null; phone?: string | null }
+      | undefined;
+
+    const customerName =
+      requestClient?.name ||
+      linkedRequest?.clientName ||
+      authProfile?.name ||
+      authUserObj?.name ||
+      currentUser.name ||
+      'Cliente Autonomous';
+    const customerPhone =
+      requestClient?.phone ||
+      requestClient?.user?.phone ||
+      authProfile?.phone ||
+      authUserObj?.phone ||
+      undefined;
+    const customerEmail =
+      requestClient?.user?.email ||
+      authUserObj?.email ||
+      currentUser.email ||
+      undefined;
+
+    const description = linkedRequest?.serviceName
+      ? `Serviço: ${linkedRequest.serviceName}`
+      : `Pagamento Autonomous (${customerName})`;
+
+    let gpayRef: string;
+    let gatewayProvider = 'gpaygo_sandbox';
+    let gatewayResponse: Record<string, unknown> | undefined;
+    let paymentInstructions: Record<string, unknown>;
+    let paymentStatus = 'processing';
+
+    if (this.gatewayService) {
+      const charge = await this.gatewayService.createCharge({
+        paymentMethod: 'reference',
+        amount,
+        currency,
+        requestId: linkedRequest?.id || null,
+        clientName: customerName,
+        clientPhone: customerPhone,
+        clientEmail: customerEmail,
+        description,
+        transactionType: 'payment',
+      });
+      gpayRef = charge.transactionId;
+      gatewayProvider = charge.provider;
+      gatewayResponse = charge.rawResponse;
+      paymentInstructions = charge.paymentInstructions;
+      paymentStatus = charge.status;
+    } else {
+      gpayRef = `AUT0N0M0S${crypto.randomInt(1000, 10000)}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      paymentInstructions = {
+        gateway: 'gpaygo_sandbox',
+        entity: '11445',
+        referenceNumber: String(crypto.randomInt(100000000, 999999999)),
+        transactionId: gpayRef,
+        amount,
+        currency,
+        dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      };
+      gatewayResponse = { mode: 'sandbox', instructions: paymentInstructions };
+    }
+
+    const clientId = linkedRequest?.clientId || (!isProviderActor ? profileId : null);
+    const providerId = linkedRequest?.providerId || (isProviderActor ? profileId : null);
+    const clientUserId = requestClient?.userId || (!isProviderActor ? currentUser.sub : null);
+
+    const txData = {
+      requestId: linkedRequest?.id || null,
+      clientId,
+      clientUserId,
+      providerId,
+      amount,
+      currency,
+      status: paymentStatus,
+      stripePaymentIntentId: gpayRef,
+      paymentMethod: 'reference',
+      gpayTransactionId: gpayRef,
+      paidAt: paymentStatus === 'succeeded' ? new Date() : null,
+      isUrgent: Boolean(linkedRequest?.isUrgent),
+      escrowStatus: 'held',
+      agreedAmount: amount,
+      requestFee: 0,
+      serviceFee,
+      urgentBonus: 0,
+      providerNet,
+      platformNet,
+      debitWallet: false,
+      discountAmount: 0,
+      gatewayProvider,
+      gatewayResponse,
+      serviceName: linkedRequest?.serviceName || description,
+      clientName: customerName,
+      providerName: linkedRequest?.providerName || (isProviderActor ? authProfile?.name : undefined),
+    };
+
+    const payment =
+      existingPayment && this.repository.replaceFailedPaymentTransaction
+        ? await this.repository.replaceFailedPaymentTransaction(existingPayment.id, txData)
+        : await this.repository.createPaymentTransaction(txData);
+
+    const paymentReference = {
+      ...this.extractPaymentReferenceInfo(payment, { gpayTransactionId: gpayRef }),
+      transactionId: gpayRef,
+      entity: (paymentInstructions.entity as string | null) ?? null,
+      referenceNumber:
+        (paymentInstructions.referenceNumber as string | null) ??
+        (paymentInstructions.reference as string | null) ??
+        gpayRef,
+      dueDate:
+        (paymentInstructions.dueDate as string | null) ??
+        (paymentInstructions.expiresAt as string | null) ??
+        null,
+      gatewayId: (paymentInstructions.gatewayId as string | null) ?? null,
+    };
+
+    // Se o prestador criou a referência para um pedido, notifica o cliente com Entidade & Referência
+    if (this.notificationsService && isProviderActor && requestClient?.userId) {
+      await this.notificationsService.notifyUser({
+        userId: requestClient.userId,
+        type: 'payment_reference_ready',
+        title: `Referência de pagamento disponível`,
+        body: `Referência GpayGo gerada: Entidade ${paymentReference.entity || 'N/A'} | Ref. ${paymentReference.referenceNumber} | Valor ${amount} ${currency}.`,
+        email: customerEmail,
+        phone: customerPhone,
+        critical: true,
+        data: { paymentId: payment.id, requestId: linkedRequest?.id || null, ...paymentReference },
+      });
+    }
+
+    this.logger.log(
+      `[GPAY_PAYMENT_CREATED] Pagamento ${payment.id} (${amount} ${currency}, tx: ${gpayRef}) criado via GpayGo (reference) por ${currentUser.sub} | Request: ${linkedRequest?.id || 'direct'} | Status: ${payment.status} | IP: ${ipAddress || 'unknown'}`,
     );
 
     await this.auditService.log({
@@ -268,14 +596,15 @@ export class PaymentsService {
       entity: 'Payment',
       entityId: payment.id,
       details: {
-        requestId: request.id,
-        amount: clientTotal,
-        discountAmount,
-        couponCode: couponCode || null,
+        requestId: linkedRequest?.id || null,
+        transactionId: gpayRef,
+        amount,
         platformNet,
         providerNet,
-        paymentMethod: dto.paymentMethod,
+        paymentMethod: 'reference',
         gatewayProvider,
+        entity: paymentReference.entity,
+        referenceNumber: paymentReference.referenceNumber,
         status: payment.status,
       },
       ipAddress,
@@ -287,52 +616,100 @@ export class PaymentsService {
         entity: 'Payment',
         entityId: payment.id,
         actorUserId: currentUser.sub,
-        targetUserId: request.provider?.userId || null,
-        amount: clientTotal,
+        targetUserId: linkedRequest?.provider?.userId || (isProviderActor ? currentUser.sub : null),
+        amount,
         currency: payment.currency,
         platformFee: platformNet,
         status: payment.status,
         ipAddress,
-        metadata: { requestId: request.id, paymentMethod: dto.paymentMethod, discountAmount },
+        metadata: {
+          requestId: linkedRequest?.id || null,
+          transactionId: gpayRef,
+          paymentMethod: 'reference',
+          entity: paymentReference.entity,
+          referenceNumber: paymentReference.referenceNumber,
+        },
       });
     }
 
     return {
-      message:
-        paymentStatus === 'succeeded'
-          ? 'Pagamento processado com sucesso! Fatura emitida e valor protegido em escrow até à conclusão do serviço.'
-          : 'Referência de pagamento gerada. Aguardando confirmação do gateway/transferência.',
+      message: 'Referência de pagamento GpayGo gerada e guardada com sucesso.',
       payment,
-      discountAmount,
-      couponCode: couponCode || null,
-      gpayReference: gpayRef,
+      paymentReference,
       paymentInstructions,
     };
   }
 
   /**
-   * Webhook do gateway externo GPAY para confirmação automática de pagamentos
+   * Webhook oficial da GpayGo para confirmação ou falha automática de pagamentos por referência.
+   * Autenticado via cabeçalho `webhook-secret-key` (GPAY_WEBHOOK_SECRET_KEY).
+   * Quando o status muda para Sucess/Success/Concluído/Sucesso/Paid, confirma o pagamento,
+   * emite fatura e credita automaticamente a carteira digital do prestador.
    */
   async handleGpayWebhook(
     dto: GpayWebhookDto,
-    signature?: string,
+    webhookSecretKey?: string,
     ipAddress?: string,
   ) {
-    if (
-      this.gatewayService &&
-      !this.gatewayService.verifyWebhookSignature(dto, signature)
-    ) {
-      throw new UnauthorizedException('Assinatura HMAC do webhook GPAY inválida.');
-    }
-
-    const payment = await this.repository.findByGpayTransactionId(dto.transactionId);
-    if (!payment) {
-      throw new NotFoundException(
-        `Pagamento não encontrado para transação GPAY "${dto.transactionId}".`,
+    if (this.gatewayService && !this.gatewayService.verifyWebhookAuth(webhookSecretKey)) {
+      throw new UnauthorizedException(
+        'Chave secreta (webhook-secret-key) do webhook GpayGo inválida ou ausente.',
       );
     }
 
-    if (dto.status === 'succeeded') {
+    const transactionId = (dto.data?.transaction_id || dto.transactionId || '').trim();
+    const rawStatus = dto.data?.status || dto.status || '';
+    const eventName = dto.event || 'transaction.updated';
+
+    if (!transactionId) {
+      throw new BadRequestException(
+        'Payload do webhook GpayGo inválido: campo data.transaction_id em falta.',
+      );
+    }
+
+    const payment = await this.repository.findByGpayTransactionId(transactionId);
+    if (!payment) {
+      throw new NotFoundException(
+        `Pagamento não encontrado para transação GpayGo "${transactionId}".`,
+      );
+    }
+
+    const normalizedStatus = this.gatewayService
+      ? this.gatewayService.normalizeGpayStatus(rawStatus)
+      : ['paid', 'succeeded', 'success', 'sucess', 'sucesso', 'concluido', 'completed'].includes(
+            rawStatus
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .trim()
+              .toLowerCase(),
+          )
+        ? 'succeeded'
+        : rawStatus.toLowerCase() === 'canceled' || rawStatus.toLowerCase() === 'cancelled'
+          ? 'canceled'
+          : rawStatus.toLowerCase() === 'pending'
+            ? 'pending'
+            : 'failed';
+
+    const webhookMeta = {
+      event: eventName,
+      transactionId,
+      rawStatus,
+      referenceNumber: dto.data?.reference?.referenceNumber || dto.reference || null,
+      entity: dto.data?.reference?.entity || null,
+      feeAmount: dto.data?.fee_amount ?? null,
+      netAmount: dto.data?.net_amount ?? null,
+      grossAmount: dto.data?.gross_amount ?? null,
+      verificationUrl: dto.data?.verification_url || null,
+    };
+
+    if (normalizedStatus === 'pending') {
+      return {
+        message: 'Evento GpayGo recebido: pagamento ainda pendente de liquidação.',
+        payment,
+      };
+    }
+
+    if (normalizedStatus === 'succeeded') {
       if (payment.status === 'succeeded') {
         return { message: 'Pagamento já confirmado anteriormente.', payment };
       }
@@ -342,13 +719,31 @@ export class PaymentsService {
         payment.requestId,
       );
 
+      const creditedToProvider =
+        payment.providerNet && payment.providerNet > 0 ? payment.providerNet : payment.amount;
+
       if (this.notificationsService && payment.client?.userId) {
         await this.notificationsService.notifyUser({
           userId: payment.client.userId,
           type: 'payment_update',
-          title: 'Pagamento GPAY confirmado!',
+          title: 'Pagamento por referência GpayGo confirmado!',
           body: `O pagamento de ${payment.amount} ${payment.currency} foi confirmado e a sua fatura já está disponível.`,
-          data: { paymentId: payment.id, requestId: payment.requestId },
+          data: { paymentId: payment.id, requestId: payment.requestId, transactionId },
+        });
+      }
+
+      if (this.notificationsService && payment.provider?.userId) {
+        await this.notificationsService.notifyUser({
+          userId: payment.provider.userId,
+          type: 'payment_update',
+          title: 'Pagamento confirmado — Carteira digital creditada!',
+          body: `Foram creditados ${creditedToProvider} ${payment.currency} na sua carteira digital referentes ao pagamento GpayGo (${transactionId}).`,
+          data: {
+            paymentId: payment.id,
+            requestId: payment.requestId,
+            transactionId,
+            creditedAmount: creditedToProvider,
+          },
         });
       }
 
@@ -356,29 +751,78 @@ export class PaymentsService {
         action: 'PAYMENT_WEBHOOK_CONFIRMED',
         entity: 'Payment',
         entityId: payment.id,
-        details: { transactionId: dto.transactionId, amount: payment.amount },
+        details: { ...webhookMeta, amount: payment.amount, creditedToProvider },
         ipAddress,
       });
 
-      return { message: 'Webhook GPAY processado e pagamento confirmado.', payment: updated };
+      if (this.financialAuditService) {
+        await this.financialAuditService.record({
+          transactionType: 'payment_confirmed',
+          entity: 'Payment',
+          entityId: payment.id,
+          actorUserId: payment.client?.userId || null,
+          targetUserId: payment.provider?.userId || null,
+          amount: payment.amount,
+          currency: payment.currency,
+          platformFee: payment.platformNet ?? 0,
+          status: 'succeeded',
+          ipAddress,
+          metadata: { ...webhookMeta, creditedToProvider },
+        });
+      }
+
+      return {
+        message: 'Webhook GpayGo processado: pagamento confirmado e carteira do prestador creditada.',
+        payment: updated,
+        creditedToProvider,
+      };
     }
 
-    const failedStatus = dto.status === 'canceled' ? 'canceled' : 'payment_failed';
+    const failedStatus = normalizedStatus === 'canceled' ? 'canceled' : 'payment_failed';
     const updated = await this.repository.markPaymentFailed(
       payment.id,
       payment.requestId,
       failedStatus,
     );
 
+    if (this.notificationsService && payment.client?.userId) {
+      await this.notificationsService.notifyUser({
+        userId: payment.client.userId,
+        type: 'payment_update',
+        title: 'Pagamento por referência não concluído',
+        body: `O pagamento por referência (${transactionId}) foi marcado como "${rawStatus || failedStatus}". Pode gerar uma nova referência se desejar.`,
+        data: { paymentId: payment.id, requestId: payment.requestId, transactionId, status: failedStatus },
+      });
+    }
+
     await this.auditService.log({
       action: 'PAYMENT_WEBHOOK_FAILED',
       entity: 'Payment',
       entityId: payment.id,
-      details: { transactionId: dto.transactionId, status: failedStatus },
+      details: { ...webhookMeta, status: failedStatus },
       ipAddress,
     });
 
-    return { message: 'Webhook GPAY processado: pagamento marcado como falhado/cancelado.', payment: updated };
+    if (this.financialAuditService) {
+      await this.financialAuditService.record({
+        transactionType: 'payment_failed',
+        entity: 'Payment',
+        entityId: payment.id,
+        actorUserId: payment.client?.userId || null,
+        targetUserId: payment.provider?.userId || null,
+        amount: payment.amount,
+        currency: payment.currency,
+        platformFee: 0,
+        status: failedStatus,
+        ipAddress,
+        metadata: webhookMeta,
+      });
+    }
+
+    return {
+      message: 'Webhook GpayGo processado: pagamento marcado como falhado/cancelado.',
+      payment: updated,
+    };
   }
 
   /**
@@ -537,45 +981,17 @@ export class PaymentsService {
   /**
    * Lista métodos de pagamento disponíveis + cartões/carteira salvos do utilizador
    */
-  async getAvailablePaymentMethods(currentUser: JwtPayload) {
-    const savedCards = this.repository.getUserActiveCards
-      ? await this.repository.getUserActiveCards(currentUser.sub)
-      : [];
-
+  async getAvailablePaymentMethods(_currentUser: JwtPayload) {
     return {
       methods: [
         {
-          code: 'wallet',
-          label: 'Carteira Virtual Autonomous',
-          instant: true,
-          supportedCurrencies: ['AOA'],
-        },
-        {
-          code: 'card',
-          label: 'Cartão Bancário / Multicaixa',
-          instant: true,
-          supportedCurrencies: ['AOA'],
-        },
-        {
-          code: 'gpay_multicaixa',
-          label: 'GPAY / Multicaixa Express',
-          instant: false,
-          supportedCurrencies: ['AOA'],
-        },
-        {
-          code: 'gpay_reference',
-          label: 'Referência de Pagamento GPAY',
-          instant: false,
-          supportedCurrencies: ['AOA'],
-        },
-        {
-          code: 'bank_transfer',
-          label: 'Transferência Bancária (IBAN)',
+          code: 'reference',
+          label: 'Referência de Pagamento GpayGo (Multicaixa / ATM / Express)',
+          provider: 'gpaygo',
           instant: false,
           supportedCurrencies: ['AOA'],
         },
       ],
-      savedCards,
     };
   }
 
