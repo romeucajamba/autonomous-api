@@ -42,8 +42,8 @@ export class AppService {
   }
 
   /**
-   * Readiness probe: verifica se todas as dependências críticas (PostgreSQL, Redis e Filas BullMQ)
-   * estão conectadas e prontas para receber tráfego HTTP.
+   * Readiness probe: verifica se o serviço e a base de dados principal (PostgreSQL)
+   * estão prontos para receber tráfego HTTP (Redis/BullMQ degradam graciosamente sem derrubar a API).
    */
   async checkReadiness() {
     const [dbCheck, redisCheck, queuesCheck] = await Promise.all([
@@ -54,12 +54,14 @@ export class AppService {
         : Promise.resolve({ status: 'up' as const, queues: {} }),
     ]);
 
-    const ready =
+    const ready = dbCheck.healthy;
+    const fullyHealthy =
       dbCheck.healthy && redisCheck.healthy && queuesCheck.status === 'up';
 
     return {
-      status: ready ? 'ready' : 'not_ready',
+      status: !ready ? 'not_ready' : fullyHealthy ? 'ready' : 'ready_degraded',
       ready,
+      fullyHealthy,
       checks: {
         database: {
           status: dbCheck.healthy ? 'up' : 'down',
@@ -80,7 +82,7 @@ export class AppService {
    */
   async checkHealth() {
     const readiness = await this.checkReadiness();
-    const isHealthy = readiness.ready;
+    const isHealthy = readiness.fullyHealthy;
 
     return {
       status: isHealthy ? 'healthy' : 'degraded',

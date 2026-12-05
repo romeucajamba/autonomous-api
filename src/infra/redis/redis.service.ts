@@ -9,8 +9,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   constructor() {
     this.client = new Redis(env.REDIS_URL, {
-      maxRetriesPerRequest: 3,
-      retryStrategy: (times) => Math.min(times * 100, 3000),
+      connectTimeout: 4000,
+      maxRetriesPerRequest: 2,
+      enableOfflineQueue: false,
+      retryStrategy: (times) => Math.min(times * 250, 5000),
       lazyConnect: true,
     });
 
@@ -28,11 +30,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit() {
-    try {
-      await this.client.connect();
-    } catch (error) {
+    // Não bloqueia o bootstrap HTTP caso o Redis esteja temporariamente indisponível
+    void this.client.connect().catch((error) => {
       this.logger.error('Failed to initialize Redis connection:', error);
-    }
+    });
   }
 
   async onModuleDestroy() {
@@ -145,8 +146,16 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async isHealthy(): Promise<boolean> {
+    if (this.client.status !== 'ready') {
+      return false;
+    }
     try {
-      const response = await this.client.ping();
+      const response = await Promise.race([
+        this.client.ping(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Redis ping timeout')), 2000),
+        ),
+      ]);
       return response === 'PONG';
     } catch (error) {
       this.logger.error('Redis health check ping failed:', error);

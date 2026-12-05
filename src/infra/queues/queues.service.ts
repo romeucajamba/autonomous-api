@@ -69,9 +69,14 @@ export class QueuesService {
    */
   async getQueuesStatus() {
     try {
-      const [notifCounts, reconCounts] = await Promise.all([
-        this.notificationsQueue.getJobCounts('waiting', 'active', 'failed', 'delayed'),
-        this.reconciliationQueue.getJobCounts('waiting', 'active', 'failed', 'delayed'),
+      const [notifCounts, reconCounts] = await Promise.race([
+        Promise.all([
+          this.notificationsQueue.getJobCounts('waiting', 'active', 'failed', 'delayed'),
+          this.reconciliationQueue.getJobCounts('waiting', 'active', 'failed', 'delayed'),
+        ]),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('BullMQ status timeout (2000ms)')), 2000),
+        ),
       ]);
 
       return {
@@ -82,8 +87,8 @@ export class QueuesService {
         },
       };
     } catch (error) {
-      this.logger.error(
-        `[QUEUE_HEALTH_ERROR] Falha ao consultar filas BullMQ: ${error instanceof Error ? error.message : String(error)}`,
+      this.logger.warn(
+        `[QUEUE_HEALTH_WARN] Filas BullMQ indisponíveis: ${error instanceof Error ? error.message : String(error)}`,
       );
       return {
         status: 'down' as const,
