@@ -4,6 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { Test } from '@nestjs/testing';
 import { SwaggerModule } from '@nestjs/swagger';
 import { buildSwaggerConfig, SWAGGER_TAGS } from './swagger.config.js';
+import { enrichOpenApiDocument } from './swagger-enrichment.js';
 import { AppController } from '../bootstrap/app.controller.js';
 import { AdminProvidersController } from '../modules/admin/admin-providers.controller.js';
 import { AdminUsersController } from '../modules/admin/admin-users.controller.js';
@@ -105,19 +106,76 @@ describe('Swagger / OpenAPI Configuration', () => {
       .compile();
 
     const app = moduleRef.createNestApplication();
-    const document = SwaggerModule.createDocument(app, buildSwaggerConfig(), {
-      deepScanRoutes: true,
-    });
+    const document = enrichOpenApiDocument(
+      SwaggerModule.createDocument(app, buildSwaggerConfig(), {
+        deepScanRoutes: true,
+      }),
+    );
 
     const paths = Object.keys(document.paths);
     const tagsFound = new Set<string>();
-    for (const pathItem of Object.values(document.paths)) {
-      for (const op of Object.values(pathItem as Record<string, any>)) {
-        if (op && Array.isArray(op.tags)) {
+    const httpMethods = ['get', 'post', 'put', 'patch', 'delete'] as const;
+    let totalOperations = 0;
+
+    for (const [routePath, pathItem] of Object.entries(document.paths)) {
+      for (const method of httpMethods) {
+        const op = (pathItem as Record<string, any>)[method];
+        if (!op) continue;
+        totalOperations++;
+
+        if (Array.isArray(op.tags)) {
           for (const t of op.tags) tagsFound.add(t);
+        }
+
+        const responses = op.responses || {};
+        const successKeys = Object.keys(responses).filter((k) => /^2\d\d$/.test(k));
+        expect(
+          successKeys.length,
+          `Rota sem resposta 2xx: ${method.toUpperCase()} ${routePath}`,
+        ).toBeGreaterThan(0);
+
+        for (const sKey of successKeys) {
+          expect(
+            responses[sKey].content && Object.keys(responses[sKey].content).length > 0,
+            `Rota sem schema de retorno em ${sKey}: ${method.toUpperCase()} ${routePath}`,
+          ).toBe(true);
+        }
+
+        // Toda rota deve documentar erro 500 com schema JSON
+        expect(
+          responses['500']?.content?.['application/json']?.schema,
+          `Rota sem schema de erro 500: ${method.toUpperCase()} ${routePath}`,
+        ).toBeDefined();
+
+        // Toda rota mutante (POST/PATCH/PUT) deve documentar erro 400 (validação) com schema JSON
+        if (method === 'post' || method === 'patch' || method === 'put') {
+          expect(
+            responses['400']?.content?.['application/json']?.schema,
+            `Rota sem schema de erro 400: ${method.toUpperCase()} ${routePath}`,
+          ).toBeDefined();
+        }
+
+        // Rotas fora das sondas de infraestrutura devem documentar 401 e 429 com schema JSON
+        if (routePath !== '/api/health/live' && routePath !== '/api/health/ready') {
+          expect(
+            responses['401']?.content?.['application/json']?.schema,
+            `Rota sem schema de erro 401: ${method.toUpperCase()} ${routePath}`,
+          ).toBeDefined();
+          expect(
+            responses['429']?.content?.['application/json']?.schema,
+            `Rota sem schema de erro 429: ${method.toUpperCase()} ${routePath}`,
+          ).toBeDefined();
         }
       }
     }
+
+    // Verifica erros específicos em rotas críticas
+    expect(document.paths['/auth/login']?.post?.responses?.['423']).toBeDefined();
+    expect(document.paths['/auth/register']?.post?.responses?.['409']).toBeDefined();
+    expect(document.paths['/payments']?.post?.responses?.['409']).toBeDefined();
+    expect(document.paths['/disputes']?.post?.responses?.['409']).toBeDefined();
+    expect(document.paths['/finance/export']?.get?.responses?.['200']?.content?.['application/pdf']).toBeDefined();
+    expect(totalOperations).toBeGreaterThan(180);
 
     // Todos os 21 domínios/tags devem aparecer com rotas reais no documento OpenAPI
     for (const tag of SWAGGER_TAGS) {

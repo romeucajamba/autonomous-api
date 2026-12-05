@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { env } from './env.config.js';
+import { enrichOpenApiDocument } from './swagger-enrichment.js';
 
 export const SWAGGER_TAGS: ReadonlyArray<{ name: string; description: string }> = [
   {
@@ -169,9 +170,11 @@ export function buildSwaggerConfig() {
 export function setupSwagger(app: INestApplication): void {
   const swaggerPath = env.SWAGGER_PATH || 'api/docs';
   const config = buildSwaggerConfig();
-  const document = SwaggerModule.createDocument(app, config, {
-    deepScanRoutes: true,
-  });
+  const document = enrichOpenApiDocument(
+    SwaggerModule.createDocument(app, config, {
+      deepScanRoutes: true,
+    }),
+  );
 
   // Garante que o Swagger UI envia o Bearer Token / API-Access-Token em TODAS as rotas (incluindo públicas)
   document.security = [{ 'JWT-auth': [] }, { 'API-Access-Token': [] }];
@@ -184,6 +187,8 @@ export function setupSwagger(app: INestApplication): void {
       filter: true,
       displayRequestDuration: true,
       docExpansion: 'list',
+      defaultModelsExpandDepth: 2,
+      defaultModelExpandDepth: 2,
       tagsSorter: 'alpha',
       operationsSorter: 'alpha',
     },
