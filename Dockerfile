@@ -68,10 +68,11 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 
-# Enable pnpm in runner stage for prisma migration deploy
+# Enable pnpm and install pinned Prisma 7 CLI in runner stage for `prisma migrate deploy`
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@12.26.0 --activate
+RUN corepack enable && corepack prepare pnpm@12.26.0 --activate \
+  && pnpm add -g prisma@7.10.0
 
 # Create app directory with proper permissions for non-root node user
 RUN chown -R node:node /app

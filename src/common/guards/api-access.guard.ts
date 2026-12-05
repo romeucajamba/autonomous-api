@@ -47,6 +47,11 @@ export class ApiAccessGuard implements CanActivate {
       return true;
     }
 
+    // Permite sondas mínimas de infraestrutura (Docker / Coolify / Kubernetes) sem expor rotas da API
+    if (this.isInfrastructureProbe(request)) {
+      return true;
+    }
+
     // Permite webhooks externos apenas quando trazem assinatura criptográfica própria (validada no service)
     if (this.isSignedExternalWebhook(request)) {
       return true;
@@ -124,6 +129,14 @@ export class ApiAccessGuard implements CanActivate {
     const fromConfig = this.configService?.get<string>('API_ACCESS_TOKEN');
     const resolved = fromConfig !== undefined ? fromConfig : env.API_ACCESS_TOKEN;
     return (resolved || '').trim();
+  }
+
+  private isInfrastructureProbe(request: Request): boolean {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return false;
+    }
+    const urlPath = (request.originalUrl || request.url || '').split('?')[0];
+    return urlPath === '/api/health/live' || urlPath === '/api/health/ready';
   }
 
   private isSignedExternalWebhook(request: Request): boolean {

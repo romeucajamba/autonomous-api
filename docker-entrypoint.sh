@@ -32,8 +32,14 @@ if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
       echo "==> [autonomous-api] Database is reachable!"
     fi
 
-    # Run prisma migrate deploy
-    if pnpm exec prisma migrate deploy 2>/dev/null || npx prisma migrate deploy; then
+    # Run prisma migrate deploy using local or globally pinned Prisma 7 CLI (never unpinned npx)
+    if [ -x "./node_modules/.bin/prisma" ]; then
+      PRISMA_BIN="./node_modules/.bin/prisma"
+    else
+      PRISMA_BIN="prisma"
+    fi
+
+    if $PRISMA_BIN migrate deploy; then
       echo "==> [autonomous-api] Prisma migrations applied successfully."
     else
       echo "==> [autonomous-api] Warning: Migration deploy failed or no migrations pending. Continuing startup..."

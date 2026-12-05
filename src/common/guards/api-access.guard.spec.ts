@@ -113,6 +113,20 @@ describe('ApiAccessGuard', () => {
     await expect(guard.canActivate(unsignedCtx)).rejects.toThrow(UnauthorizedException);
   });
 
+  it('deve permitir sondas de infraestrutura (/api/health/live e /api/health/ready), mantendo /api/health protegido', async () => {
+    const guard = new ApiAccessGuard(mockConfig);
+
+    await expect(
+      guard.canActivate(createHttpContext({ method: 'GET', url: '/api/health/live' })),
+    ).resolves.toBe(true);
+    await expect(
+      guard.canActivate(createHttpContext({ method: 'GET', url: '/api/health/ready' })),
+    ).resolves.toBe(true);
+    await expect(
+      guard.canActivate(createHttpContext({ method: 'GET', url: '/api/health' })),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
   it('deve deixar passar quando API_ACCESS_GUARD_ENABLED=false', async () => {
     const disabledConfig = {
       get: (key: string) => {
