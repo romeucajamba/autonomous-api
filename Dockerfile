@@ -69,6 +69,7 @@ ENV NODE_ENV=production
 ENV PORT=3000
 
 # Install pinned Prisma 7 CLI globally in /usr/local/bin for `prisma migrate deploy`
+ENV NODE_PATH="/usr/local/lib/node_modules"
 RUN npm install -g --no-audit --no-fund prisma@7.10.0 \
   && npm cache clean --force
 
@@ -81,11 +82,12 @@ COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/dist ./dist
 COPY --chown=node:node --from=builder /app/src/generated ./src/generated
 COPY --chown=node:node --from=builder /app/prisma ./prisma
-COPY --chown=node:node --from=builder /app/prisma7.config.ts ./prisma7.config.ts
-COPY --chown=node:node --from=builder /app/prisma.config.ts* ./prisma.config.ts
+COPY --chown=node:node --from=builder /app/prisma.config.ts ./prisma.config.ts
 COPY --chown=node:node docker-entrypoint.sh ./docker-entrypoint.sh
 
-RUN chmod +x ./docker-entrypoint.sh
+# Link global prisma@7.10.0 into /app/node_modules so prisma.config.ts resolves `prisma/config` in ESM & CJS
+RUN ln -snf /usr/local/lib/node_modules/prisma /app/node_modules/prisma \
+  && chmod +x ./docker-entrypoint.sh
 
 # Run as non-root user for security
 USER node

@@ -118,21 +118,29 @@ export class StructuredJsonLogger implements LoggerService {
       }
     }
 
-    const normalizedMessage =
-      typeof message === 'object' && message !== null
-        ? sanitizeValue(message)
-        : String(message);
+    let normalizedMessage: unknown;
+    if (message instanceof Error) {
+      normalizedMessage = message.message;
+      if (!trace && message.stack) {
+        trace = message.stack;
+      }
+      extraMeta.errorName = extraMeta.errorName || message.name;
+    } else if (typeof message === 'object' && message !== null) {
+      normalizedMessage = sanitizeValue(message);
+    } else {
+      normalizedMessage = String(message);
+    }
 
     const entry: Record<string, unknown> = {
       timestamp: new Date().toISOString(),
       level,
       service: env.APP_NAME,
       environment: env.NODE_ENV,
-      ...(context ? { context } : {}),
       ...(typeof normalizedMessage === 'object' && normalizedMessage !== null
         ? (normalizedMessage as Record<string, unknown>)
         : { message: normalizedMessage }),
       ...extraMeta,
+      ...(context ? { context } : {}),
       ...(trace ? { stack: trace } : {}),
     };
 
@@ -149,9 +157,19 @@ export class StructuredJsonLogger implements LoggerService {
 
   private formatPretty(entry: Record<string, unknown>): string {
     const { timestamp, level, context, message, stack, ...rest } = entry;
-    const ctxLabel = context ? `[${context}] ` : '';
+    const ctxText =
+      typeof context === 'string'
+        ? context
+        : context !== undefined
+          ? JSON.stringify(context)
+          : '';
+    const ctxLabel = ctxText ? `[${ctxText}] ` : '';
     const msgText =
-      message !== undefined ? String(message) : JSON.stringify(rest);
+      message !== undefined
+        ? typeof message === 'string'
+          ? message
+          : JSON.stringify(message)
+        : JSON.stringify(rest);
     const metaKeys = Object.keys(rest).filter(
       (k) => k !== 'service' && k !== 'environment',
     );
@@ -161,7 +179,8 @@ export class StructuredJsonLogger implements LoggerService {
             Object.fromEntries(metaKeys.map((k) => [k, rest[k]])),
           )}`
         : '';
-    const stackSuffix = stack ? `\n${String(stack)}` : '';
+    const stackSuffix =
+      typeof stack === 'string' && stack ? `\n${stack}` : '';
     return `${String(timestamp)} ${String(level).toUpperCase().padEnd(5)} ${ctxLabel}${msgText}${metaSuffix}${stackSuffix}`;
   }
 }

@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service.js';
@@ -7,6 +7,7 @@ import { UsersModule } from '../users/users.module.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { env } from '../../config/env.config.js';
 
+@Global()
 @Module({
   imports: [
     UsersModule,
