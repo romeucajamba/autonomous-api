@@ -10,7 +10,7 @@ ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 
 # Enable and activate pnpm via Corepack
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@12.26.0 --activate
 
 WORKDIR /app
 
@@ -71,7 +71,7 @@ ENV PORT=3000
 # Enable pnpm in runner stage for prisma migration deploy
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@12.26.0 --activate
 
 # Create app directory with proper permissions for non-root node user
 RUN chown -R node:node /app
@@ -93,9 +93,9 @@ USER node
 
 EXPOSE 3000
 
-# Readiness probe using native Node 22 fetch
+# Readiness probe using native Node 22 fetch (sends API_ACCESS_TOKEN Bearer when configured)
 HEALTHCHECK --interval=20s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/api/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD node -e "const headers = process.env.API_ACCESS_TOKEN ? { Authorization: 'Bearer ' + process.env.API_ACCESS_TOKEN } : {}; fetch('http://127.0.0.1:3000/api/health/ready', { headers }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 ENTRYPOINT ["/sbin/tini", "--", "./docker-entrypoint.sh"]
 CMD ["node", "dist/main.js"]

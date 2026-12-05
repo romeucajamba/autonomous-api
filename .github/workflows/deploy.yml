@@ -45,6 +45,8 @@ jobs:
       DATABASE_URL: postgresql://autonomous:ci_pass@localhost:5432/autonomous_ci?schema=public
       REDIS_URL: redis://localhost:6379/0
       JWT_SECRET: ci_test_jwt_secret_key_must_be_at_least_32_characters_long
+      API_ACCESS_GUARD_ENABLED: 'true'
+      API_ACCESS_TOKEN: ci_test_api_access_token_strong_min_32_characters_long
       OMBALA_BASE_URL: https://api.useombala.ao
       OMBALA_API_TOKEN: ci_mock_token
       OMBALA_FROM: '900000000'
@@ -58,7 +60,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec prisma generate
       - run: pnpm run lint
-      - run: pnpm run test
+      - run: pnpm run test:all
       - run: pnpm run build
 
   publish-and-deploy:
@@ -104,8 +106,18 @@ jobs:
         if: ${{ vars.HEALTHCHECK_URL != '' }}
         run: |
           echo "A verificar readiness em ${{ vars.HEALTHCHECK_URL }}/api/health/ready..."
+          AUTH_HEADER=""
+          if [ -n "${{ secrets.API_ACCESS_TOKEN }}" ]; then
+            AUTH_HEADER="Authorization: Bearer ${{ secrets.API_ACCESS_TOKEN }}"
+          fi
           for i in $(seq 1 12); do
-            if curl --fail --silent "${{ vars.HEALTHCHECK_URL }}/api/health/ready"; then
+            if [ -n "$AUTH_HEADER" ]; then
+              if curl --fail --silent -H "$AUTH_HEADER" "${{ vars.HEALTHCHECK_URL }}/api/health/ready"; then
+                echo ""
+                echo "Deploy verificado com sucesso!"
+                exit 0
+              fi
+            elif curl --fail --silent "${{ vars.HEALTHCHECK_URL }}/api/health/ready"; then
               echo ""
               echo "Deploy verificado com sucesso!"
               exit 0

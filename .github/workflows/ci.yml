@@ -25,6 +25,9 @@ jobs:
       JWT_ACCESS_EXPIRATION: 15m
       JWT_REFRESH_EXPIRATION: 7d
       CORS_ORIGIN: http://localhost:3000
+      CORS_ALLOW_ALL: 'true'
+      API_ACCESS_GUARD_ENABLED: 'true'
+      API_ACCESS_TOKEN: ci_test_api_access_token_strong_min_32_characters_long
       LOG_FORMAT: json
       LOG_LEVEL: warn
       SWAGGER_ENABLED: 'false'
@@ -56,6 +59,9 @@ jobs:
 
       - name: Run unit tests with coverage
         run: pnpm run test:cov
+
+      - name: Run critical flow integration tests
+        run: pnpm run test:integration
 
       - name: Build NestJS application
         run: pnpm run build
