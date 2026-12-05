@@ -7,7 +7,7 @@ FROM node:22-alpine AS base
 RUN apk add --no-cache libc6-compat openssl tini
 
 ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
+ENV PATH="$PNPM_HOME/bin:$PNPM_HOME:$PATH"
 
 # Enable and activate pnpm via Corepack
 RUN corepack enable && corepack prepare pnpm@12.26.0 --activate
@@ -68,11 +68,9 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 
-# Enable pnpm and install pinned Prisma 7 CLI in runner stage for `prisma migrate deploy`
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@12.26.0 --activate \
-  && pnpm add -g prisma@7.10.0
+# Install pinned Prisma 7 CLI globally in /usr/local/bin for `prisma migrate deploy`
+RUN npm install -g --no-audit --no-fund prisma@7.10.0 \
+  && npm cache clean --force
 
 # Create app directory with proper permissions for non-root node user
 RUN chown -R node:node /app
