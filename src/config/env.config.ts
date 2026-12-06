@@ -43,7 +43,22 @@ function loadSecretFiles(): void {
   }
 }
 
+function normalizeProcessEnvQuotes(): void {
+  for (const [key, raw] of Object.entries(process.env)) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (
+      trimmed.length >= 2 &&
+      ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ) {
+      process.env[key] = trimmed.slice(1, -1).trim();
+    }
+  }
+}
+
 function loadEnvironmentFiles(): void {
+  normalizeProcessEnvQuotes();
   const cwd = process.cwd();
   for (const relativeFile of getEnvFilePaths()) {
     const fullPath = path.resolve(cwd, relativeFile);
@@ -52,6 +67,7 @@ function loadEnvironmentFiles(): void {
     }
   }
   loadSecretFiles();
+  normalizeProcessEnvQuotes();
 }
 
 loadEnvironmentFiles();
@@ -276,10 +292,36 @@ export type Env = z.infer<typeof envSchema> & {
 };
 
 /**
+ * Remove aspas envolventes literais que painéis como Coolify/Docker podem preservar
+ * quando o utilizador cola linhas do ficheiro .env (ex.: `""` -> `''`, `"production"` -> `production`).
+ */
+function stripWrappingQuotes(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function sanitizeEnvRecord(config: Record<string, unknown>): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config)) {
+    sanitized[key] = stripWrappingQuotes(value);
+  }
+  return sanitized;
+}
+
+/**
  * Função de validação estrita com relatório claro de erros de inicialização
  */
 export function validateEnv(config: Record<string, unknown> = process.env): Env {
-  const result = envSchema.safeParse(config);
+  const cleanConfig = sanitizeEnvRecord(config);
+  const result = envSchema.safeParse(cleanConfig);
 
   if (!result.success) {
     const errorMessages = result.error.issues

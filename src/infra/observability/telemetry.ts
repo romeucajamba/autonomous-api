@@ -9,9 +9,29 @@ import { env } from '../../config/env.config.js';
 
 let otelSdk: NodeSDK | null = null;
 
+function resolveValidOtlpUrl(raw?: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/^['"]+/, '')
+    .replace(/['"]+$/, '')
+    .trim();
+
+  if (!cleaned) return '';
+
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Inicializa o SDK OpenTelemetry para tracing distribuído (OTLP HTTP quando OTEL_EXPORTER_OTLP_ENDPOINT
- * estiver configurado, ou provider in-process para gerar trace_id/span_id correlacionados em todos os logs).
+ * estiver configurado com URL http(s) válida, ou provider in-process para gerar trace_id/span_id nos logs).
  */
 export function initOpenTelemetry(): NodeSDK | null {
   if (otelSdk) return otelSdk;
@@ -19,7 +39,9 @@ export function initOpenTelemetry(): NodeSDK | null {
   const nodeEnv = process.env.NODE_ENV || env.NODE_ENV;
   const enabled =
     process.env.OTEL_ENABLED !== undefined
-      ? !['false', '0', 'off'].includes(process.env.OTEL_ENABLED.toLowerCase())
+      ? !['false', '0', 'off'].includes(
+          process.env.OTEL_ENABLED.trim().replace(/^['"]+|['"]+$/g, '').toLowerCase(),
+        )
       : env.OTEL_ENABLED;
 
   if (!enabled || nodeEnv === 'test') {
@@ -31,24 +53,37 @@ export function initOpenTelemetry(): NodeSDK | null {
     env.OTEL_SERVICE_NAME ||
     env.APP_NAME ||
     'autonomous-api'
-  ).trim();
-  const otlpEndpoint = (
+  )
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '');
+
+  const rawOtlpEndpoint =
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT ||
     env.OTEL_EXPORTER_OTLP_ENDPOINT ||
-    ''
-  ).trim();
+    '';
+  const otlpEndpoint = resolveValidOtlpUrl(rawOtlpEndpoint);
+
+  // Evita que o SDK interno do OpenTelemetry leia `""` ou URL inválida directamente de process.env
+  if (!otlpEndpoint && process.env.OTEL_EXPORTER_OTLP_ENDPOINT !== undefined) {
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  }
 
   const resource = resourceFromAttributes({
-    [ATTR_SERVICE_NAME]: serviceName,
+    [ATTR_SERVICE_NAME]: serviceName || 'autonomous-api',
     [ATTR_SERVICE_VERSION]: '1.0.0',
     'deployment.environment': nodeEnv,
   });
 
-  const traceExporter = otlpEndpoint
-    ? new OTLPTraceExporter({
+  let traceExporter: OTLPTraceExporter | undefined;
+  if (otlpEndpoint) {
+    try {
+      traceExporter = new OTLPTraceExporter({
         url: otlpEndpoint,
-      })
-    : undefined;
+      });
+    } catch {
+      traceExporter = undefined;
+    }
+  }
 
   otelSdk = new NodeSDK({
     resource,
