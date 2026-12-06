@@ -1,7 +1,7 @@
 # ==========================================
 # STAGE 1: Base image with pnpm and system tools
 # ==========================================
-FROM node:22-alpine AS base
+FROM node:25-alpine AS base
 
 # Install required system libraries (OpenSSL for Prisma engine, libc6-compat, tini for signals)
 RUN apk add --no-cache libc6-compat openssl tini
@@ -58,7 +58,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --prod --frozen-l
 # ==========================================
 # STAGE 4: Production runner image
 # ==========================================
-FROM node:22-alpine AS runner
+FROM node:25-alpine AS runner
 
 # Install OpenSSL for Prisma and curl for healthchecks
 RUN apk add --no-cache libc6-compat openssl tini curl
