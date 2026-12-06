@@ -34,4 +34,21 @@ export class LoginDto {
   @IsString({ message: 'A palavra-passe deve ser um texto válido.' })
   @IsNotEmpty({ message: 'A palavra-passe é obrigatória.' })
   password!: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Token do desafio anti-bot interno (exigido automaticamente após 3 tentativas falhadas de login).',
+  })
+  @IsOptional()
+  @IsString()
+  challengeToken?: string;
+
+  @ApiPropertyOptional({
+    example: '21',
+    description:
+      'Resposta ao desafio anti-bot interno (pode também ser enviada no cabeçalho X-Auth-Challenge-Answer).',
+  })
+  @IsOptional()
+  @IsString()
+  challengeAnswer?: string;
 }

@@ -115,8 +115,12 @@ describe('AuthService', () => {
       );
       expect(mockRedisService.set).toHaveBeenCalledWith(
         'auth:sms_otp:usr-123',
-        expect.objectContaining({ code: expect.any(String), attempts: 0 }),
-        600,
+        expect.objectContaining({
+          code: expect.any(String),
+          attempts: 0,
+          expiresAt: expect.any(Number),
+        }),
+        300,
       );
     });
 
@@ -461,8 +465,12 @@ describe('AuthService', () => {
       expect(result.message).toContain('código de verificação de 6 dígitos');
       expect(mockRedisService.set).toHaveBeenCalledWith(
         'auth:reset_otp:usr-1',
-        expect.objectContaining({ code: expect.any(String), attempts: 0 }),
-        600,
+        expect.objectContaining({
+          code: expect.any(String),
+          attempts: 0,
+          expiresAt: expect.any(Number),
+        }),
+        300,
       );
       expect(mockSmsService.sendPasswordResetCode).toHaveBeenCalled();
     });

@@ -94,7 +94,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 300000 } })
+  @Throttle({ default: { limit: 5, ttl: 300000, blockDuration: 300000 } })
   @Post('activate-account')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -120,21 +120,43 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Get('challenge')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Obter desafio anti-bot interno (CAPTCHA HMAC) para login após falhas',
+    description:
+      'Gera um desafio aritmético assinado com HMAC-SHA256 e uso único (TTL 180s), exigido automaticamente após 3 tentativas falhadas de login.',
+  })
+  async getAuthChallenge(@Ip() ip: string, @Query('identifier') identifier?: string) {
+    return this.authService.issueAuthChallenge(ip, identifier);
+  }
+
+  @Public()
   @Throttle({ default: { limit: 5, ttl: 60000, blockDuration: 120000 } })
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Autenticação / Login (Email ou Telefone + Palavra-passe)',
     description:
-      'Aceita email ou número de telemóvel + senha. Inclui bloqueio temporário de conta após 5 tentativas falhadas (15 min), suporte a 2FA opcional e gestão de sessões multi-dispositivo.',
+      'Aceita email ou número de telemóvel + senha. Inclui bloqueio progressivo de conta (15m -> 30m -> 2h -> 24h), desafio anti-bot interno após 3 falhas, protecção anti-enumeração em tempo constante, 2FA opcional e gestão de sessões multi-dispositivo.',
   })
   async login(
     @Body() dto: LoginDto,
     @Ip() ip: string,
     @Headers('user-agent') userAgent?: string,
     @Headers('x-device-fingerprint') deviceFingerprint?: string,
+    @Headers('x-auth-challenge-token') challengeToken?: string,
+    @Headers('x-auth-challenge-answer') challengeAnswer?: string,
   ) {
-    return this.authService.login(dto, ip, userAgent, deviceFingerprint);
+    return this.authService.login(
+      dto,
+      ip,
+      userAgent,
+      deviceFingerprint,
+      challengeToken,
+      challengeAnswer,
+    );
   }
 
   @Public()
@@ -155,7 +177,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 300000 } })
+  @Throttle({ default: { limit: 5, ttl: 300000, blockDuration: 300000 } })
   @Post('2fa/verify-login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -186,6 +208,7 @@ export class AuthController {
 
   @Post('2fa/verify-setup')
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 300000, blockDuration: 300000 } })
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('JWT-auth')
   @ApiOperation({

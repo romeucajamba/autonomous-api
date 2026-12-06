@@ -36,6 +36,7 @@
     "backup:verify": "bash scripts/dr/verify-backup.sh",
     "audit:security": "pnpm audit --prod --audit-level=high",
     "security:sast": "node scripts/security/sast-scan.mjs",
+    "security:pentest": "vitest run src/modules/security/pentest-suite.spec.ts src/modules/security/api-security.spec.ts src/modules/security/sql-injection-sast.spec.ts src/common/guards/rate-limiting.spec.ts",
     "docker:test:up": "docker compose -f docker-compose.test.yml up -d --build",
     "docker:test:down": "docker compose -f docker-compose.test.yml down -v",
     "docker:test:load": "docker compose -f docker-compose.test.yml --profile load run --rm k6-load",

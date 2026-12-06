@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -44,6 +44,9 @@ import redisConfig from '../config/redis.config.js';
 import { RedisThrottlerStorage } from '../common/guards/redis-throttler.storage.js';
 import { ApiAccessGuard } from '../common/guards/api-access.guard.js';
 import { ApiThrottlerGuard } from '../common/guards/throuttler.guard.js';
+import { CsrfProtectionGuard } from '../common/guards/csrf-protection.guard.js';
+import { HeavyOperationInterceptor } from '../common/interceptors/heavy-operation.interceptor.js';
+import { WafAnomalyMiddleware } from '../common/middleware/waf-anomaly.middleware.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -128,6 +131,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
   controllers: [AppController],
   providers: [
     AppService,
+    WafAnomalyMiddleware,
     {
       provide: APP_GUARD,
       useClass: ApiAccessGuard,
@@ -137,9 +141,21 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       useClass: ApiThrottlerGuard,
     },
     {
+      provide: APP_GUARD,
+      useClass: CsrfProtectionGuard,
+    },
+    {
       provide: APP_INTERCEPTOR,
       useClass: HttpLoggingInterceptor,
     },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: HeavyOperationInterceptor,
+    },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(WafAnomalyMiddleware).forRoutes('*');
+  }
+}

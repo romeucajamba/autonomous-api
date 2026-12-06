@@ -20,6 +20,7 @@ import { SmsService } from '../../infra/sms/sms.service.js';
 import { EmailService } from '../../infra/email/email.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { AntiFraudService } from '../security/anti-fraud.service.js';
+import { AuthChallengeService } from '../security/auth-challenge.service.js';
 import { CryptoUtils } from '../../common/utils/crypto.utils.js';
 import { TotpUtils } from '../../common/utils/totp.utils.js';
 import { RegisterDto } from './dto/register.dto.js';
@@ -42,6 +43,7 @@ import { env } from '../../config/env.config.js';
 interface OtpPayload {
   code: string;
   attempts: number;
+  expiresAt?: number;
 }
 
 export interface ActiveSessionRecord {
@@ -59,6 +61,7 @@ interface TwoFactorChallenge {
   method: 'totp' | 'sms';
   code?: string;
   attempts: number;
+  expiresAt?: number;
   ipAddress?: string;
   userAgent?: string;
 }
@@ -74,8 +77,14 @@ export class AuthService {
   private readonly jwtSecret: string;
   private readonly accessExpiration: string;
   private readonly refreshExpiration: string;
-  private static readonly MAX_LOGIN_ATTEMPTS = 5;
-  private static readonly LOCKOUT_SECONDS = 15 * 60; // 15 minutos
+  private readonly maxLoginAttempts: number;
+  private readonly challengeAfterAttempts: number;
+  private readonly progressiveLockoutSeconds: number[];
+  private readonly lockoutSeconds: number;
+  private readonly otpTtlSeconds: number;
+  private readonly otpMaxAttempts: number;
+  /** Hash bcrypt gerado dinamicamente em memória (zero hash hardcoded no código-fonte) */
+  private dummyPasswordHashPromise?: Promise<string>;
 
   constructor(
     private readonly usersService: UsersService,
@@ -86,30 +95,91 @@ export class AuthService {
     private readonly smsService: SmsService,
     @Optional() private readonly emailService?: EmailService,
     @Optional() private readonly antiFraudService?: AntiFraudService,
+    @Optional() private readonly authChallengeService?: AuthChallengeService,
   ) {
     this.jwtSecret = this.configService.get<string>('JWT_SECRET') || env.JWT_SECRET;
     this.accessExpiration =
       this.configService.get<string>('JWT_ACCESS_EXPIRATION') || '15m';
     this.refreshExpiration =
       this.configService.get<string>('JWT_REFRESH_EXPIRATION') || '7d';
+
+    this.maxLoginAttempts =
+      Number(this.configService.get<string>('AUTH_MAX_LOGIN_ATTEMPTS')) ||
+      env.AUTH_MAX_LOGIN_ATTEMPTS;
+    this.challengeAfterAttempts =
+      Number(this.configService.get<string>('AUTH_CHALLENGE_AFTER_ATTEMPTS')) ||
+      env.AUTH_CHALLENGE_AFTER_ATTEMPTS;
+    const rawSchedule =
+      this.configService.get<string>('AUTH_LOCKOUT_SCHEDULE_SECONDS') ||
+      env.AUTH_LOCKOUT_SCHEDULE_SECONDS;
+    const parsedSchedule = rawSchedule
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    this.progressiveLockoutSeconds =
+      parsedSchedule.length > 0 ? parsedSchedule : [900, 1800, 7200, 86400];
+    this.lockoutSeconds = this.progressiveLockoutSeconds[0];
+    this.otpTtlSeconds =
+      Number(this.configService.get<string>('AUTH_OTP_TTL_SECONDS')) ||
+      env.AUTH_OTP_TTL_SECONDS;
+    this.otpMaxAttempts =
+      Number(this.configService.get<string>('AUTH_OTP_MAX_ATTEMPTS')) ||
+      env.AUTH_OTP_MAX_ATTEMPTS;
+  }
+
+  private getDummyPasswordHash(): Promise<string> {
+    if (!this.dummyPasswordHashPromise) {
+      this.dummyPasswordHashPromise = CryptoUtils.hashPassword(
+        crypto.randomBytes(24).toString('hex'),
+      );
+    }
+    return this.dummyPasswordHashPromise;
+  }
+
+  private safeCompareCode(expected: string | undefined, provided: string | undefined): boolean {
+    if (!expected || !provided) return false;
+    const hashExpected = crypto.createHash('sha256').update(expected.trim()).digest();
+    const hashProvided = crypto.createHash('sha256').update(provided.trim()).digest();
+    return crypto.timingSafeEqual(hashExpected, hashProvided);
+  }
+
+  private getIdentifierHash(rawIdentifier: string): string {
+    return crypto
+      .createHash('sha256')
+      .update(rawIdentifier.trim().toLowerCase())
+      .digest('hex')
+      .slice(0, 24);
+  }
+
+  private computeRemainingOtpTtl(expiresAt?: number): number {
+    if (!expiresAt || !Number.isFinite(expiresAt)) {
+      return this.otpTtlSeconds;
+    }
+    return Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
   }
 
   private parseOtpData(raw: unknown): OtpPayload | null {
     if (!raw) return null;
     if (typeof raw === 'object' && raw !== null && 'code' in raw) {
-      const obj = raw as { code: unknown; attempts?: unknown };
+      const obj = raw as { code: unknown; attempts?: unknown; expiresAt?: unknown };
       return {
         code: String(obj.code),
         attempts: Number(obj.attempts) || 0,
+        ...(obj.expiresAt ? { expiresAt: Number(obj.expiresAt) } : {}),
       };
     }
     if (typeof raw === 'string') {
       try {
-        const parsed = JSON.parse(raw) as { code?: unknown; attempts?: unknown };
+        const parsed = JSON.parse(raw) as {
+          code?: unknown;
+          attempts?: unknown;
+          expiresAt?: unknown;
+        };
         if (parsed && typeof parsed === 'object' && 'code' in parsed) {
           return {
             code: String(parsed.code),
             attempts: Number(parsed.attempts) || 0,
+            ...(parsed.expiresAt ? { expiresAt: Number(parsed.expiresAt) } : {}),
           };
         }
       } catch {
@@ -459,7 +529,8 @@ export class AuthService {
   async activateAccount(dto: ActivateAccountDto, ipAddress?: string, userAgent?: string) {
     const user = await this.usersService.findByPhoneOrEmail(dto.phoneOrEmail);
     if (!user) {
-      throw new NotFoundException('Utilizador não encontrado com o telefone ou email informado.');
+      // Resposta genérica anti-enumeração (não revela se o telefone/email existe)
+      throw new BadRequestException('Código de ativação inválido ou expirado.');
     }
 
     if (user.status === UserStatus.ACTIVE) {
@@ -477,15 +548,16 @@ export class AuthService {
     const rawOtp = await this.redisService.get<OtpPayload | string>(redisKey);
     const otpData = this.parseOtpData(rawOtp);
 
-    if (!otpData) {
-      throw new BadRequestException(
-        'O código de ativação expirou ou não existe. Por favor, solicite o reenvio de um novo código.',
-      );
+    if (!otpData || (otpData.expiresAt && otpData.expiresAt <= Date.now())) {
+      if (otpData?.expiresAt && otpData.expiresAt <= Date.now()) {
+        await this.redisService.del(redisKey);
+      }
+      throw new BadRequestException('Código de ativação inválido ou expirado.');
     }
 
-    if (otpData.code !== dto.code.trim()) {
+    if (!this.safeCompareCode(otpData.code, dto.code)) {
       otpData.attempts = (otpData.attempts || 0) + 1;
-      if (otpData.attempts >= 5) {
+      if (otpData.attempts >= this.otpMaxAttempts) {
         await this.redisService.del(redisKey);
         this.logger.warn(
           `[SECURITY] Excedido o número máximo de tentativas de código OTP para o utilizador ${user.id} | IP: ${ipAddress || 'unknown'}`,
@@ -494,8 +566,13 @@ export class AuthService {
           'Excedeu o número máximo de tentativas inválidas. O código foi invalidado. Por favor, solicite o reenvio de um novo código.',
         );
       }
-      await this.redisService.set(redisKey, otpData, 600);
-      throw new BadRequestException('Código de ativação incorreto.');
+      // Preserva TTL original (nunca estende expiração do OTP em tentativas falhadas)
+      await this.redisService.set(
+        redisKey,
+        otpData,
+        this.computeRemainingOtpTtl(otpData.expiresAt),
+      );
+      throw new BadRequestException('Código de ativação inválido ou expirado.');
     }
 
     await this.redisService.del(redisKey);
@@ -617,7 +694,15 @@ export class AuthService {
   ): Promise<{ code: string; sent: boolean; emailSent: boolean }> {
     const code = crypto.randomInt(100000, 1000000).toString();
     const redisKey = `auth:sms_otp:${userId}`;
-    await this.redisService.set(redisKey, { code, attempts: 0 }, 600);
+    await this.redisService.set(
+      redisKey,
+      {
+        code,
+        attempts: 0,
+        expiresAt: Date.now() + this.otpTtlSeconds * 1000,
+      },
+      this.otpTtlSeconds,
+    );
 
     let sent = false;
     if (phone) {
@@ -640,17 +725,66 @@ export class AuthService {
   }
 
   /**
-   * Autenticação / Login com Email OU Telefone + Password, Lockout Temporário e 2FA Opcional
+   * Emite um desafio anti-bot interno (CAPTCHA aritmético assinado por HMAC-SHA256)
+   */
+  async issueAuthChallenge(ipAddress?: string, identifier?: string) {
+    if (!this.authChallengeService) {
+      throw new BadRequestException('Serviço de desafio anti-bot indisponível.');
+    }
+    return this.authChallengeService.issueChallenge({ ip: ipAddress, identifier });
+  }
+
+  /**
+   * Autenticação / Login com Email OU Telefone + Password, Bloqueio Progressivo,
+   * Desafio Anti-Bot (CAPTCHA interno) após 3 falhas, Anti-Enumeração (tempo constante) e 2FA
    */
   async login(
     dto: LoginDto,
     ipAddress?: string,
     userAgent?: string,
     deviceFingerprint?: string,
+    challengeTokenHeader?: string,
+    challengeAnswerHeader?: string,
   ) {
     const rawIdentifier = (dto.phoneOrEmail || dto.identifier || dto.email || '').trim();
     if (!rawIdentifier) {
       throw new BadRequestException('Informe o endereço de email ou número de telemóvel.');
+    }
+
+    const identifierHash = this.getIdentifierHash(rawIdentifier);
+    const challengeHitsKey = `auth:login_challenge_hits:${identifierHash}`;
+
+    // 0. Exigir desafio anti-bot interno após múltiplas tentativas falhadas (>= 3)
+    if (this.authChallengeService) {
+      const recentFailedHits = Number(
+        (await this.redisService.get<number | string>(challengeHitsKey)) || 0,
+      );
+      if (recentFailedHits >= this.challengeAfterAttempts) {
+        const providedToken = dto.challengeToken || challengeTokenHeader;
+        const providedAnswer = dto.challengeAnswer || challengeAnswerHeader;
+        const verification = await this.authChallengeService.verifyChallenge(
+          providedToken,
+          providedAnswer,
+          { ip: ipAddress },
+        );
+        if (!verification.valid) {
+          const nextChallenge = await this.authChallengeService.issueChallenge({
+            ip: ipAddress,
+            identifier: rawIdentifier,
+          });
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.PRECONDITION_REQUIRED,
+              code: 'AUTH_CHALLENGE_REQUIRED',
+              message:
+                verification.reason ||
+                'Verificação adicional anti-bot obrigatória devido a múltiplas tentativas falhadas.',
+              challenge: nextChallenge,
+            },
+            HttpStatus.PRECONDITION_REQUIRED,
+          );
+        }
+      }
     }
 
     const user = rawIdentifier.includes('@')
@@ -658,28 +792,38 @@ export class AuthService {
       : await this.usersService.findByPhoneOrEmail(rawIdentifier);
 
     if (!user || (user as any).deletedAt) {
+      // Equalização de tempo (anti-timing attack / anti-enumeração de utilizadores)
+      const dummyHash = await this.getDummyPasswordHash();
+      await CryptoUtils.comparePassword(dto.password, dummyHash);
+      if (this.authChallengeService) {
+        const prevHits = Number(
+          (await this.redisService.get<number | string>(challengeHitsKey)) || 0,
+        );
+        await this.redisService.set(challengeHitsKey, prevHits + 1, 900);
+      }
       await this.auditService.log({
         action: 'AUTH_LOGIN_FAILED',
         entity: 'User',
-        details: { identifier: rawIdentifier, reason: 'Utilizador não encontrado' },
+        details: { identifier: rawIdentifier, reason: 'Credenciais inválidas' },
         ipAddress,
       });
       throw new UnauthorizedException('Credenciais de acesso inválidas.');
     }
 
-    // 1. Verificar bloqueio temporário por excesso de tentativas falhadas (Account Lockout)
+    // 1. Verificar bloqueio progressivo temporário por excesso de tentativas falhadas (Account Lockout)
     const lockKey = `auth:account_locked:${user.id}`;
     const lockedUntil = await this.redisService.get<number | string>(lockKey);
     if (lockedUntil) {
       const remainingSec = Math.max(
-        60,
+        1,
         Math.ceil((Number(lockedUntil) - Date.now()) / 1000),
       );
-      const remainingMin = Math.ceil(remainingSec / 60);
+      const remainingMin = Math.max(1, Math.ceil(remainingSec / 60));
       throw new HttpException(
         {
           statusCode: HttpStatus.LOCKED,
           code: 'ACCOUNT_TEMP_LOCKED',
+          retryAfterSeconds: remainingSec,
           message: `Conta temporariamente bloqueada devido a múltiplas tentativas falhadas. Tente novamente em aproximadamente ${remainingMin} minuto(s).`,
         },
         HttpStatus.LOCKED,
@@ -693,20 +837,40 @@ export class AuthService {
     );
     if (!isPasswordValid) {
       const attemptsKey = `auth:login_attempts:${user.id}`;
+      const lockLevelKey = `auth:login_lock_level:${user.id}`;
       const prevAttempts = Number(
         (await this.redisService.get<number | string>(attemptsKey)) || 0,
       );
       const nextAttempts = prevAttempts + 1;
 
-      if (nextAttempts >= AuthService.MAX_LOGIN_ATTEMPTS) {
-        const lockExpiresAt = Date.now() + AuthService.LOCKOUT_SECONDS * 1000;
+      if (this.authChallengeService) {
+        const prevHits = Number(
+          (await this.redisService.get<number | string>(challengeHitsKey)) || 0,
+        );
+        await this.redisService.set(challengeHitsKey, prevHits + 1, 900);
+      }
+
+      if (nextAttempts >= this.maxLoginAttempts) {
+        const prevLockLevel = Number(
+          (await this.redisService.get<number | string>(lockLevelKey)) || 0,
+        );
+        const nextLockLevel = prevLockLevel + 1;
+        const scheduleIdx = Math.min(
+          nextLockLevel - 1,
+          this.progressiveLockoutSeconds.length - 1,
+        );
+        const lockoutSeconds = this.progressiveLockoutSeconds[scheduleIdx];
+        const lockoutMinutes = Math.ceil(lockoutSeconds / 60);
+        const lockExpiresAt = Date.now() + lockoutSeconds * 1000;
+
         await Promise.all([
-          this.redisService.set(lockKey, lockExpiresAt, AuthService.LOCKOUT_SECONDS),
+          this.redisService.set(lockKey, lockExpiresAt, lockoutSeconds),
+          this.redisService.set(lockLevelKey, nextLockLevel, 24 * 60 * 60),
           this.redisService.del(attemptsKey),
         ]);
 
         this.logger.warn(
-          `[SECURITY] Conta ${user.id} (${user.email}) bloqueada temporariamente por 15 min após ${nextAttempts} falhas de login | IP: ${ipAddress || 'unknown'}`,
+          `[SECURITY] Conta ${user.id} (${user.email}) bloqueada progressivamente (nível ${nextLockLevel}) por ${lockoutMinutes} min após ${nextAttempts} falhas de login | IP: ${ipAddress || 'unknown'}`,
         );
 
         await this.auditService.log({
@@ -714,7 +878,11 @@ export class AuthService {
           action: 'AUTH_ACCOUNT_TEMP_LOCKED',
           entity: 'User',
           entityId: user.id,
-          details: { attempts: nextAttempts, lockoutSeconds: AuthService.LOCKOUT_SECONDS },
+          details: {
+            attempts: nextAttempts,
+            lockLevel: nextLockLevel,
+            lockoutSeconds,
+          },
           ipAddress,
         });
 
@@ -722,14 +890,15 @@ export class AuthService {
           {
             statusCode: HttpStatus.LOCKED,
             code: 'ACCOUNT_TEMP_LOCKED',
-            message:
-              'Conta temporariamente bloqueada por 15 minutos devido a demasiadas tentativas de login falhadas.',
+            lockLevel: nextLockLevel,
+            retryAfterSeconds: lockoutSeconds,
+            message: `Conta temporariamente bloqueada por ${lockoutMinutes} minuto(s) devido a demasiadas tentativas de login falhadas.`,
           },
           HttpStatus.LOCKED,
         );
       }
 
-      await this.redisService.set(attemptsKey, nextAttempts, AuthService.LOCKOUT_SECONDS);
+      await this.redisService.set(attemptsKey, nextAttempts, this.lockoutSeconds);
 
       await this.auditService.log({
         userId: user.id,
@@ -738,7 +907,7 @@ export class AuthService {
         entityId: user.id,
         details: {
           identifier: rawIdentifier,
-          reason: 'Senha incorreta',
+          reason: 'Credenciais inválidas',
           attempt: nextAttempts,
         },
         ipAddress,
@@ -746,8 +915,12 @@ export class AuthService {
       throw new UnauthorizedException('Credenciais de acesso inválidas.');
     }
 
-    // Limpa contador de tentativas falhadas após credenciais válidas
-    await this.redisService.del(`auth:login_attempts:${user.id}`);
+    // Limpa contadores de tentativas, nível de lockout progressivo e desafio anti-bot após credenciais válidas
+    await Promise.all([
+      this.redisService.del(`auth:login_attempts:${user.id}`),
+      this.redisService.del(`auth:login_lock_level:${user.id}`),
+      this.redisService.del(challengeHitsKey),
+    ]);
 
     // 3. Validar estado da conta
     if (user.status === UserStatus.PENDING_VERIFICATION) {
@@ -797,6 +970,7 @@ export class AuthService {
         userId: user.id,
         method,
         attempts: 0,
+        expiresAt: Date.now() + this.otpTtlSeconds * 1000,
         ipAddress,
         userAgent,
       };
@@ -815,7 +989,11 @@ export class AuthService {
         }
       }
 
-      await this.redisService.set(`auth:2fa_challenge:${challengeToken}`, challenge, 300);
+      await this.redisService.set(
+        `auth:2fa_challenge:${challengeToken}`,
+        challenge,
+        this.otpTtlSeconds,
+      );
 
       await this.auditService.log({
         userId: user.id,
@@ -881,7 +1059,15 @@ export class AuthService {
   async verifyTwoFactorLogin(dto: Verify2faLoginDto, ipAddress?: string, userAgent?: string) {
     const key = `auth:2fa_challenge:${dto.challengeToken}`;
     const challenge = await this.redisService.get<TwoFactorChallenge>(key);
-    if (!challenge || typeof challenge !== 'object' || !challenge.userId) {
+    if (
+      !challenge ||
+      typeof challenge !== 'object' ||
+      !challenge.userId ||
+      (challenge.expiresAt && challenge.expiresAt <= Date.now())
+    ) {
+      if (challenge?.expiresAt && challenge.expiresAt <= Date.now()) {
+        await this.redisService.del(key);
+      }
       throw new UnauthorizedException('Desafio 2FA inválido ou expirado. Faça login novamente.');
     }
 
@@ -896,18 +1082,26 @@ export class AuthService {
       const secret = (user as any).twoFactorSecret;
       valid = Boolean(secret && TotpUtils.verifyCode(secret, dto.code));
     } else {
-      valid = challenge.code === dto.code.trim();
+      valid = this.safeCompareCode(challenge.code, dto.code);
     }
 
     if (!valid) {
       challenge.attempts = (challenge.attempts || 0) + 1;
-      if (challenge.attempts >= 5) {
+      if (challenge.attempts >= this.otpMaxAttempts) {
         await this.redisService.del(key);
+        this.logger.warn(
+          `[SECURITY] Brute-force 2FA bloqueado: desafio queimado após ${challenge.attempts} tentativas | user=${user.id} | IP=${ipAddress || 'unknown'}`,
+        );
         throw new UnauthorizedException(
           'Excedeu o limite de tentativas 2FA. Inicie o login novamente.',
         );
       }
-      await this.redisService.set(key, challenge, 300);
+      // Mantém TTL restante original (não renova janela de 5 min em falhas)
+      await this.redisService.set(
+        key,
+        challenge,
+        this.computeRemainingOtpTtl(challenge.expiresAt),
+      );
       throw new BadRequestException('Código 2FA incorreto.');
     }
 
@@ -957,12 +1151,17 @@ export class AuthService {
       const code = crypto.randomInt(100000, 1000000).toString();
       await this.redisService.set(
         `auth:2fa_setup:${userId}`,
-        { method: 'sms', code },
-        600,
+        {
+          method: 'sms',
+          code,
+          attempts: 0,
+          expiresAt: Date.now() + this.otpTtlSeconds * 1000,
+        },
+        this.otpTtlSeconds,
       );
       await this.smsService.sendSms(
         user.phone,
-        `[Autonomous] Codigo para ativar 2FA na sua conta: ${code}. Valido por 10 minutos.`,
+        `[Autonomous] Codigo para ativar 2FA na sua conta: ${code}. Valido por 5 minutos.`,
       );
 
       await this.auditService.log({
@@ -986,8 +1185,13 @@ export class AuthService {
 
     await this.redisService.set(
       `auth:2fa_setup:${userId}`,
-      { method: 'totp', secret },
-      600,
+      {
+        method: 'totp',
+        secret,
+        attempts: 0,
+        expiresAt: Date.now() + this.otpTtlSeconds * 1000,
+      },
+      this.otpTtlSeconds,
     );
 
     await this.auditService.log({
@@ -1012,13 +1216,19 @@ export class AuthService {
    * 2FA: Confirmar e ativar 2FA na conta
    */
   async verifyTwoFactorSetup(userId: string, dto: Verify2faDto, ipAddress?: string) {
+    const setupKey = `auth:2fa_setup:${userId}`;
     const pending = await this.redisService.get<{
       method: 'totp' | 'sms';
       secret?: string;
       code?: string;
-    }>(`auth:2fa_setup:${userId}`);
+      attempts?: number;
+      expiresAt?: number;
+    }>(setupKey);
 
-    if (!pending) {
+    if (!pending || (pending.expiresAt && pending.expiresAt <= Date.now())) {
+      if (pending?.expiresAt && pending.expiresAt <= Date.now()) {
+        await this.redisService.del(setupKey);
+      }
       throw new BadRequestException(
         'Nenhuma configuração 2FA pendente encontrada ou expirada. Inicie novamente em /auth/2fa/setup.',
       );
@@ -1027,9 +1237,24 @@ export class AuthService {
     const isValid =
       pending.method === 'totp'
         ? Boolean(pending.secret && TotpUtils.verifyCode(pending.secret, dto.code))
-        : pending.code === dto.code.trim();
+        : this.safeCompareCode(pending.code, dto.code);
 
     if (!isValid) {
+      const nextAttempts = (pending.attempts || 0) + 1;
+      if (nextAttempts >= this.otpMaxAttempts) {
+        await this.redisService.del(setupKey);
+        this.logger.warn(
+          `[SECURITY] Brute-force em 2FA setup bloqueado: desafio queimado após ${nextAttempts} tentativas | user=${userId} | IP=${ipAddress || 'unknown'}`,
+        );
+        throw new BadRequestException(
+          'Excedeu o limite de tentativas 2FA. Inicie novamente a configuração em /auth/2fa/setup.',
+        );
+      }
+      await this.redisService.set(
+        setupKey,
+        { ...pending, attempts: nextAttempts },
+        this.computeRemainingOtpTtl(pending.expiresAt),
+      );
       throw new BadRequestException('Código 2FA inválido.');
     }
 
@@ -1503,27 +1728,31 @@ export class AuthService {
         details: { email: user.email, status: user.status },
         ipAddress,
       });
-      throw new ForbiddenException(
-        'A sua conta encontra-se suspensa. Por favor, contacte o suporte.',
-      );
+      // Resposta idêntica anti-enumeração: não revela existência nem estado suspenso
+      return genericResponse;
     }
 
     if (!user.phone && !user.email) {
-      throw new BadRequestException(
-        'Esta conta não possui canal de recuperação configurado. Contacte o suporte.',
-      );
+      return genericResponse;
     }
 
     const cooldownKey = `auth:reset_cooldown:${user.id}`;
     const inCooldown = await this.redisService.get(cooldownKey);
     if (inCooldown) {
-      throw new BadRequestException(
-        'Por favor, aguarde 60 segundos antes de solicitar um novo código de recuperação.',
-      );
+      // Resposta idêntica anti-enumeração mesmo durante cooldown
+      return genericResponse;
     }
 
     const code = crypto.randomInt(100000, 1000000).toString();
-    await this.redisService.set(`auth:reset_otp:${user.id}`, { code, attempts: 0 }, 600);
+    await this.redisService.set(
+      `auth:reset_otp:${user.id}`,
+      {
+        code,
+        attempts: 0,
+        expiresAt: Date.now() + this.otpTtlSeconds * 1000,
+      },
+      this.otpTtlSeconds,
+    );
 
     const smsSent = user.phone
       ? Boolean(await this.smsService.sendPasswordResetCode(user.phone, code, user.name))
@@ -1580,22 +1809,28 @@ export class AuthService {
     const rawOtp = await this.redisService.get<OtpPayload | string>(redisKey);
     const otpData = this.parseOtpData(rawOtp);
 
-    if (!otpData) {
-      throw new BadRequestException(
-        'O código de recuperação expirou ou não foi solicitado. Solicite um novo código em /auth/forgot-password.',
-      );
+    if (!otpData || (otpData.expiresAt && otpData.expiresAt <= Date.now())) {
+      if (otpData?.expiresAt && otpData.expiresAt <= Date.now()) {
+        await this.redisService.del(redisKey);
+      }
+      throw new BadRequestException('Código de verificação inválido ou expirado.');
     }
 
-    if (otpData.code !== dto.code.trim()) {
+    if (!this.safeCompareCode(otpData.code, dto.code)) {
       otpData.attempts = (otpData.attempts || 0) + 1;
-      if (otpData.attempts >= 5) {
+      if (otpData.attempts >= this.otpMaxAttempts) {
         await this.redisService.del(redisKey);
-        throw new BadRequestException(
-          'Excedeu o número máximo de tentativas inválidas. Solicite um novo código de recuperação.',
+        this.logger.warn(
+          `[SECURITY] Brute-force em reset-password OTP bloqueado: código queimado após ${otpData.attempts} tentativas | user=${user.id} | IP=${ipAddress || 'unknown'}`,
         );
+        throw new BadRequestException('Código de verificação inválido ou expirado.');
       }
-      await this.redisService.set(redisKey, otpData, 600);
-      throw new BadRequestException('Código de verificação incorreto.');
+      await this.redisService.set(
+        redisKey,
+        otpData,
+        this.computeRemainingOtpTtl(otpData.expiresAt),
+      );
+      throw new BadRequestException('Código de verificação inválido ou expirado.');
     }
 
     await this.redisService.del(redisKey);
@@ -1606,6 +1841,7 @@ export class AuthService {
     await this.revokeUserSessions(user.id);
     await this.redisService.del(`auth:account_locked:${user.id}`);
     await this.redisService.del(`auth:login_attempts:${user.id}`);
+    await this.redisService.del(`auth:login_lock_level:${user.id}`);
 
     await this.auditService.log({
       userId: user.id,

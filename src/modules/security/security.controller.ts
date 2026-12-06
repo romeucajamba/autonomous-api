@@ -6,11 +6,13 @@ import {
   Body,
   Param,
   Query,
+  Res,
   UseGuards,
   Ip,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   ApiTags,
   ApiOperation,
@@ -21,6 +23,12 @@ import { AntiFraudService } from './anti-fraud.service.js';
 import { FinancialAuditService } from './financial-audit.service.js';
 import { DataRetentionService } from './data-retention.service.js';
 import { SecretsManagerService } from './secrets-manager.service.js';
+import { TrafficSecurityService } from './traffic-security.service.js';
+import {
+  attachCsrfCookie,
+  generateSignedCsrfToken,
+} from '../../common/guards/csrf-protection.guard.js';
+import { HeavyOperation } from '../../common/decorators/heavy-operation.decorator.js';
 import {
   QueryFraudAlertsDto,
   ReviewFraudAlertDto,
@@ -49,7 +57,28 @@ export class SecurityController {
     private readonly financialAuditService: FinancialAuditService,
     private readonly dataRetentionService: DataRetentionService,
     private readonly secretsManagerService: SecretsManagerService,
+    private readonly trafficSecurityService: TrafficSecurityService,
   ) {}
+
+  // --- Protecção CSRF (Double-Submit Cookie HMAC para clientes web com cookies) ---
+
+  @Public()
+  @Get('csrf-token')
+  @ApiOperation({
+    summary: 'Gerar token CSRF assinado (HMAC-SHA256) e cookie XSRF-TOKEN (SameSite=Strict)',
+    description:
+      'Para clientes web que utilizam cookies de sessão: devolve o token assinado e grava o cookie XSRF-TOKEN. Envie o mesmo valor no cabeçalho X-CSRF-Token em pedidos POST/PUT/PATCH/DELETE.',
+  })
+  issueCsrfToken(@Res({ passthrough: true }) res: Response) {
+    const csrfToken = generateSignedCsrfToken();
+    attachCsrfCookie(res, csrfToken);
+    return {
+      csrfToken,
+      cookieName: 'XSRF-TOKEN',
+      headerName: 'X-CSRF-Token',
+      expiresInSeconds: 86400,
+    };
+  }
 
   // --- Política de Privacidade, Portabilidade & Direito ao Esquecimento ---
 
@@ -63,6 +92,7 @@ export class SecurityController {
   }
 
   @Get('privacy/my-data')
+  @HeavyOperation({ key: 'privacy-export', maxConcurrent: 5, maxPerActor: 1, timeoutMs: 20_000 })
   @ApiOperation({
     summary: 'Exportar todos os dados pessoais do utilizador autenticado (portabilidade)',
   })
@@ -131,6 +161,7 @@ export class SecurityController {
   }
 
   @Get('financial-audit/verify')
+  @HeavyOperation({ key: 'audit-chain-verify', maxConcurrent: 2, maxPerActor: 1, timeoutMs: 30_000 })
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN, Role.FINANCIAL)
   @RequirePermission(Permission.VIEW_FINANCE)
@@ -153,6 +184,7 @@ export class SecurityController {
   }
 
   @Post('admin/deletion-requests/:id/execute')
+  @HeavyOperation({ key: 'privacy-deletion', maxConcurrent: 2, maxPerActor: 1, timeoutMs: 30_000 })
   @HttpCode(HttpStatus.OK)
   @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
@@ -170,6 +202,7 @@ export class SecurityController {
   }
 
   @Post('admin/retention/run')
+  @HeavyOperation({ key: 'retention-purge', maxConcurrent: 1, maxPerActor: 1, timeoutMs: 45_000 })
   @HttpCode(HttpStatus.OK)
   @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
@@ -212,5 +245,31 @@ export class SecurityController {
   })
   generateSecretCandidate(@Body() dto: GenerateSecretCandidateDto) {
     return this.secretsManagerService.generateRotationCandidate(dto.kind);
+  }
+
+  // --- WAF In-App & Detecção de Tráfego Anómalo ---
+
+  @Get('traffic/status')
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @RequirePermission(Permission.VIEW_AUDIT_LOGS)
+  @ApiOperation({
+    summary: 'Consultar estado do WAF interno, incidentes recentes e IPs bloqueados por anomalias',
+  })
+  getTrafficSecurityStatus() {
+    return this.trafficSecurityService.getSecurityStatus();
+  }
+
+  @Post('traffic/unblock/:ip')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @RequirePermission(Permission.MANAGE_ADMINS)
+  @ApiOperation({
+    summary: 'Desbloquear manualmente um endereço IP bloqueado pelo motor de anomalias',
+  })
+  @ApiParam({ name: 'ip', description: 'Endereço IPv4/IPv6 a desbloquear' })
+  async unblockIp(@Param('ip') ip: string) {
+    return this.trafficSecurityService.unblockIp(ip);
   }
 }

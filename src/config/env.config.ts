@@ -31,6 +31,8 @@ function loadSecretFiles(): void {
     'CLOUDINARY_API_SECRET',
     'DATABASE_URL',
     'REDIS_URL',
+    'CSRF_SECRET',
+    'AUTH_CHALLENGE_SECRET',
   ];
 
   for (const key of secretKeys) {
@@ -146,8 +148,8 @@ export const envSchema = z
     PAGINATION_MAX_LIMIT: z.coerce.number().int().positive().default(100),
 
     // 10. Observabilidade, OpenTelemetry, Métricas & Alertas Operacionais
-    OBSERVE_APP_KEY: z.string().default('autonomous-key'),
-    OBSERVE_APP_SECRET: z.string().default('autonomous-secret'),
+    OBSERVE_APP_KEY: z.string().optional().default(''),
+    OBSERVE_APP_SECRET: z.string().optional().default(''),
     OTEL_ENABLED: booleanSchema(true),
     OTEL_SERVICE_NAME: z.string().default('autonomous-api'),
     OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional().default(''),
@@ -213,6 +215,20 @@ export const envSchema = z
     DATA_RETENTION_NOTIFICATIONS_DAYS: z.coerce.number().int().positive().default(180),
     DATA_RETENTION_SIGNALS_DAYS: z.coerce.number().int().positive().default(365),
     DATA_RETENTION_FINANCIAL_YEARS: z.coerce.number().int().positive().default(5),
+
+    // 15. Protecção contra Brute Force, DDoS, WAF In-App, CSRF & Desafio Anti-Bot (Secção 28)
+    CSRF_SECRET: z.string().optional().default(''),
+    AUTH_CHALLENGE_SECRET: z.string().optional().default(''),
+    AUTH_MAX_LOGIN_ATTEMPTS: z.coerce.number().int().positive().default(5),
+    AUTH_CHALLENGE_AFTER_ATTEMPTS: z.coerce.number().int().positive().default(3),
+    AUTH_CHALLENGE_TTL_SECONDS: z.coerce.number().int().positive().default(180),
+    AUTH_LOCKOUT_SCHEDULE_SECONDS: z.string().default('900,1800,7200,86400'),
+    AUTH_OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+    AUTH_OTP_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+    WAF_BURST_THRESHOLD_10S: z.coerce.number().int().positive().default(180),
+    WAF_AUTH_ERRORS_THRESHOLD_60S: z.coerce.number().int().positive().default(25),
+    WAF_NOT_FOUND_THRESHOLD_60S: z.coerce.number().int().positive().default(20),
+    WAF_BAN_DURATIONS_SECONDS: z.string().default('600,1800,7200'),
   })
   .superRefine((data, ctx) => {
     if (data.API_ACCESS_TOKEN && data.API_ACCESS_TOKEN.trim().length < 32) {
@@ -221,6 +237,24 @@ export const envSchema = z
         path: ['API_ACCESS_TOKEN'],
         message:
           'A variável API_ACCESS_TOKEN deve possuir no mínimo 32 caracteres (recomendado >= 64 caracteres aleatórios) para garantir segurança forte.',
+      });
+    }
+
+    if (data.CSRF_SECRET && data.CSRF_SECRET.trim().length < 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['CSRF_SECRET'],
+        message:
+          'A variável CSRF_SECRET deve possuir no mínimo 32 caracteres para assinatura criptográfica HMAC-SHA256.',
+      });
+    }
+
+    if (data.AUTH_CHALLENGE_SECRET && data.AUTH_CHALLENGE_SECRET.trim().length < 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['AUTH_CHALLENGE_SECRET'],
+        message:
+          'A variável AUTH_CHALLENGE_SECRET deve possuir no mínimo 32 caracteres para assinatura criptográfica HMAC-SHA256.',
       });
     }
 

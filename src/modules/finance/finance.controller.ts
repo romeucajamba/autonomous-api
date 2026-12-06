@@ -35,6 +35,7 @@ import { Roles } from '../../common/decorators/roles.decorator.js';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Permission } from '../../common/types/permission.enum.js';
+import { HeavyOperation } from '../../common/decorators/heavy-operation.decorator.js';
 import { Role } from '../../generated/prisma/client.js';
 
 @ApiTags('Contabilidade & Finanças')
@@ -116,6 +117,7 @@ export class FinanceController {
   // --- Secção 26: Reconciliação Avançada, Discrepâncias, Webhooks & Histórico de Ajustes ---
 
   @Get('reconciliation/report')
+  @HeavyOperation({ key: 'reconciliation-report', maxConcurrent: 4, maxPerActor: 1, timeoutMs: 25_000 })
   @ApiOperation({
     summary: 'Relatório executivo de reconciliação para a equipa financeira (com histórico de ajustes)',
     description:
@@ -129,6 +131,7 @@ export class FinanceController {
   }
 
   @Post('reconciliation/run')
+  @HeavyOperation({ key: 'reconciliation-run', maxConcurrent: 1, maxPerActor: 1, timeoutMs: 45_000 })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Executar ciclo de reconciliação (Gateway GpayGo, saldos de carteiras e webhooks)',
@@ -176,6 +179,7 @@ export class FinanceController {
   }
 
   @Post('reconciliation/webhooks/replay')
+  @HeavyOperation({ key: 'webhooks-replay', maxConcurrent: 2, maxPerActor: 1, timeoutMs: 30_000 })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Reprocessar eventos de webhook perdidos ou falhados de forma idempotente',
@@ -200,6 +204,7 @@ export class FinanceController {
   }
 
   @Get('export')
+  @HeavyOperation({ key: 'finance-export', maxConcurrent: 3, maxPerActor: 1, timeoutMs: 30_000 })
   @RequirePermission(Permission.EXPORT_FINANCE)
   @ApiOperation({
     summary: 'Exportar relatórios financeiros em CSV, Excel (.xls) ou PDF',

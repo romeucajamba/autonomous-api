@@ -24,6 +24,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
+import { HeavyOperation } from '../../common/decorators/heavy-operation.decorator.js';
 import {
   CloudinaryService,
   type CloudinaryResourceType,
@@ -72,6 +73,7 @@ export class FilesController {
   ) {}
 
   @Post('image')
+  @HeavyOperation({ key: 'file-upload', maxConcurrent: 8, maxPerActor: 2, timeoutMs: 30_000 })
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(
     FileInterceptor('file', {
@@ -121,6 +123,7 @@ export class FilesController {
   }
 
   @Post('document')
+  @HeavyOperation({ key: 'file-upload', maxConcurrent: 8, maxPerActor: 2, timeoutMs: 30_000 })
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(
     FileInterceptor('file', {
@@ -213,6 +216,7 @@ export class FilesController {
   }
 
   @Put('replace')
+  @HeavyOperation({ key: 'file-upload', maxConcurrent: 8, maxPerActor: 2, timeoutMs: 30_000 })
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 10 * 1024 * 1024 },

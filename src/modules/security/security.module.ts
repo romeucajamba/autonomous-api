@@ -5,6 +5,8 @@ import { FinancialAuditService } from './financial-audit.service.js';
 import { DataRetentionService } from './data-retention.service.js';
 import { SecretsManagerService } from './secrets-manager.service.js';
 import { WebhookSignatureService } from './webhook-signature.service.js';
+import { AuthChallengeService } from './auth-challenge.service.js';
+import { TrafficSecurityService } from './traffic-security.service.js';
 
 @Global()
 @Module({
@@ -15,6 +17,8 @@ import { WebhookSignatureService } from './webhook-signature.service.js';
     DataRetentionService,
     SecretsManagerService,
     WebhookSignatureService,
+    AuthChallengeService,
+    TrafficSecurityService,
   ],
   exports: [
     AntiFraudService,
@@ -22,6 +26,8 @@ import { WebhookSignatureService } from './webhook-signature.service.js';
     DataRetentionService,
     SecretsManagerService,
     WebhookSignatureService,
+    AuthChallengeService,
+    TrafficSecurityService,
   ],
 })
 export class SecurityModule {}

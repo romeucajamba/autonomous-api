@@ -97,6 +97,18 @@ jobs:
       - name: Run automated SAST security scan (SQLi, raw queries, DTO coverage, secrets)
         run: pnpm run security:sast
 
+      - name: Run automated penetration test suite (Brute Force, WAF, CSRF, Rate Limit, Bulkhead)
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://autonomous:ci_pass@localhost:5432/autonomous_ci?schema=public
+          REDIS_URL: redis://localhost:6379/0
+          JWT_SECRET: ci_test_jwt_secret_key_must_be_at_least_32_characters_long
+          API_ACCESS_TOKEN: ci_test_api_access_token_strong_min_32_characters_long
+          OMBALA_BASE_URL: https://api.useombala.ao
+          OMBALA_API_TOKEN: ci_mock_token
+          OMBALA_FROM: '900000000'
+        run: pnpm exec prisma generate && pnpm run security:pentest
+
       - name: Run Snyk vulnerability scan (when SNYK_TOKEN is configured)
         if: ${{ secrets.SNYK_TOKEN != '' }}
         uses: snyk/actions/node@master
