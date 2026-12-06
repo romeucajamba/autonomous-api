@@ -512,14 +512,16 @@ export class AuthService {
       identityDocHash: ____,
       ...safeUser
     } = user as any;
+    const wallet = user.wallet || user.card || null;
     return {
       message: otpResult.sent
-        ? 'Registo de prestador efetuado com sucesso! Enviámos um código de ativação de 6 dígitos por SMS para o seu telemóvel.'
-        : 'Registo de prestador efetuado com sucesso! Não foi possível entregar o SMS neste momento — utilize /auth/resend-activation-code para reenviar.',
+        ? 'Registo de prestador efetuado com sucesso! A sua carteira/cartão virtual foi criado automaticamente e enviámos um código de ativação de 6 dígitos por SMS para o seu telemóvel.'
+        : 'Registo de prestador efetuado com sucesso! A sua carteira/cartão virtual foi criado automaticamente. Não foi possível entregar o SMS neste momento — utilize /auth/resend-activation-code para reenviar.',
       requiresActivation: true,
       smsSent: otpResult.sent,
       emailSent: otpResult.emailSent,
       user: safeUser,
+      wallet,
     };
   }
 

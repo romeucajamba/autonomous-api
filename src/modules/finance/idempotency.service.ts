@@ -13,6 +13,9 @@ import { env } from '../../config/env.config.js';
 export type FinancialIdempotencyScope =
   | 'payment_create'
   | 'payment_reference'
+  | 'wallet_topup_reference'
+  | 'wallet_service_payment'
+  | 'provider_direct_reference'
   | 'withdrawal_create'
   | 'refund_create';
 

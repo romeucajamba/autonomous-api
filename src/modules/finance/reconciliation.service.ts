@@ -499,7 +499,10 @@ export class ReconciliationService {
           const txId = ext.transactionId.trim();
           seenGatewayTxIds.add(txId);
           const extStatus = normalizeExternalStatus(ext.status);
-          const extAmount = Math.round(Number(ext.amount));
+          // Na GpayGo, `original_amount` é o valor original do pagamento (sem desconto de taxas GpayGo em `amount`)
+          const extAmount = Math.round(
+            Number(ext.original_amount ?? ext.gross_amount ?? ext.amount),
+          );
           const internal = internalByTxId.get(txId);
 
           if (!internal) {

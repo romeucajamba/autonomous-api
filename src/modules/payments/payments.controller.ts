@@ -26,7 +26,13 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { PaymentsService } from './payments.service.js';
 import { IdempotencyService } from '../finance/idempotency.service.js';
-import { CreatePaymentDto, GenerateProviderReferenceDto } from './dto/create-payment.dto.js';
+import {
+  CreatePaymentDto,
+  CreateWalletTopupReferenceDto,
+  GenerateProviderReferenceDto,
+  PayWithWalletDto,
+  ProviderGenerateReferenceDto,
+} from './dto/create-payment.dto.js';
 import { QueryPaymentsDto } from './dto/query-payments.dto.js';
 import {
   CreateCouponDto,
@@ -165,6 +171,130 @@ export class PaymentsController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.paymentsService.getInvoiceById(invoiceId, user);
+  }
+
+  // --- Método 1: Carregamento de Cartão via GpayGo + Pagamento com Saldo Digital ---
+
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Post('wallet/topup-reference')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.CLIENT, Role.PROVIDER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Método 1A — Gerar referência GpayGo (>= 100 AOA) para carregar o cartão virtual',
+    description:
+      'Regista o carregamento na base de dados com status "pending", envia o pedido à GpayGo para gerar Entidade + Referência (Multicaixa Express / ATM) e, quando a GpayGo notificar sucesso no webhook /payments/webhooks/gpay, credita automaticamente o saldo no cartão do cliente.',
+  })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Chave única (8-128 chars) para evitar duplicação da referência de carregamento',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Referência GpayGo de carregamento gerada e guardada com estado pendente.',
+  })
+  async createWalletTopupReference(
+    @Body() dto: CreateWalletTopupReferenceDto,
+    @CurrentUser() user: JwtPayload,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Ip() ip: string,
+  ) {
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          idempotencyKey,
+          scope: 'wallet_topup_reference',
+          userId: user.sub,
+          payload: dto,
+          statusCode: HttpStatus.CREATED,
+        },
+        () => this.paymentsService.createWalletTopupReference(dto, user, ip),
+      );
+    }
+    return this.paymentsService.createWalletTopupReference(dto, user, ip);
+  }
+
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Post('wallet/pay')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.CLIENT, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Método 1B — Pagar serviço usando saldo digital do cartão (Débito Cliente -> Crédito Prestador)',
+    description:
+      'Debita automaticamente o valor do cartão virtual do cliente e credita imediatamente a carteira digital do prestador numa única transacção atómica, emitindo fatura/recibo.',
+  })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Chave única (8-128 chars) para garantir idempotência na transferência de saldo',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Pagamento concluído: cartão do cliente debitado e carteira do prestador creditada.',
+  })
+  async payServiceWithWallet(
+    @Body() dto: PayWithWalletDto,
+    @CurrentUser() user: JwtPayload,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Ip() ip: string,
+  ) {
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          idempotencyKey,
+          scope: 'wallet_service_payment',
+          userId: user.sub,
+          payload: dto,
+          statusCode: HttpStatus.CREATED,
+        },
+        () => this.paymentsService.payServiceWithWallet(dto, user, ip),
+      );
+    }
+    return this.paymentsService.payServiceWithWallet(dto, user, ip);
+  }
+
+  // --- Método 2: Prestador gera Referência GpayGo (por si ou por solicitação) ---
+
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  @Post('provider/generate-reference')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.PROVIDER, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Método 2 — Prestador gera referência GpayGo (>= 100 AOA) para entregar ao cliente pagar no Multicaixa Express/ATM',
+    description:
+      'O prestador gera uma referência GpayGo (com ou sem requestId) com o montante pretendido e entrega ao cliente. Quando o cliente pagar no Multicaixa Express ou ATM e a GpayGo notificar via webhook /payments/webhooks/gpay, a carteira do prestador é creditada automaticamente.',
+  })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Chave única (8-128 chars) para evitar emissão duplicada da referência',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Referência GpayGo gerada pelo prestador com sucesso.',
+  })
+  async generateDirectProviderReference(
+    @Body() dto: ProviderGenerateReferenceDto,
+    @CurrentUser() user: JwtPayload,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Ip() ip: string,
+  ) {
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          idempotencyKey,
+          scope: 'provider_direct_reference',
+          userId: user.sub,
+          payload: dto,
+          statusCode: HttpStatus.CREATED,
+        },
+        () => this.paymentsService.generateDirectProviderReference(dto, user, ip),
+      );
+    }
+    return this.paymentsService.generateDirectProviderReference(dto, user, ip);
   }
 
   // --- Referência de Pagamento GpayGo emitida pelo Prestador após Conclusão ---

@@ -19,6 +19,7 @@ export interface FinancialAuditEntryInput {
     | 'withdrawal_cancelled'
     | 'wallet_topup'
     | 'wallet_transfer'
+    | 'payment_wallet_settlement'
     | 'card_topup_initiated'
     | 'card_topup_confirmed'
     | 'reconciliation_adjustment';

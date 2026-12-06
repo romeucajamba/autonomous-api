@@ -20,11 +20,29 @@ export class GatewayStatementEntryDto {
   @IsNotEmpty()
   transactionId!: string;
 
-  @ApiProperty({ example: 19000, description: 'Montante registado no extrato do gateway (AOA)' })
+  @ApiProperty({ example: 18430, description: 'Montante no extrato do gateway (pode incluir desconto GpayGo se original_amount estiver presente)' })
   @Type(() => Number)
   @IsNumber()
   @Min(0)
   amount!: number;
+
+  @ApiPropertyOptional({
+    example: 19000,
+    description:
+      'Valor original do pagamento na GpayGo (sem desconto de taxas). Quando presente, tem prioridade absoluta sobre amount na reconciliação.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  original_amount?: number;
+
+  @ApiPropertyOptional({ example: 19000, description: 'Valor bruto opcional no extrato GpayGo' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  gross_amount?: number;
 
   @ApiProperty({
     example: 'succeeded',

@@ -546,30 +546,64 @@ export class PaymentsRepository {
     });
   }
 
-  async findByGpayTransactionId(transactionId: string) {
-    const byPayment = await this.prisma.payment.findFirst({
-      where: { stripePaymentIntentId: transactionId },
-      include: {
-        request: true,
-        client: { select: { id: true, name: true, userId: true } },
-        provider: { select: { id: true, name: true, userId: true } },
-      },
-    });
-    if (byPayment) return byPayment;
+  async findByGpayTransactionId(transactionId?: string | null, referenceNumber?: string | null) {
+    const cleanTxId = (transactionId || '').trim();
+    const cleanRef = (referenceNumber || '').trim();
 
-    const req = await this.prisma.request.findFirst({
-      where: { gpayTransactionId: transactionId },
-      select: { id: true },
-    });
-    if (!req) return null;
-    return this.prisma.payment.findUnique({
-      where: { requestId: req.id },
-      include: {
-        request: true,
-        client: { select: { id: true, name: true, userId: true } },
-        provider: { select: { id: true, name: true, userId: true } },
-      },
-    });
+    if (cleanTxId) {
+      const byPayment = await this.prisma.payment.findFirst({
+        where: { stripePaymentIntentId: cleanTxId },
+        include: {
+          request: true,
+          client: { select: { id: true, name: true, userId: true } },
+          provider: { select: { id: true, name: true, userId: true } },
+        },
+      });
+      if (byPayment) return byPayment;
+
+      const req = await this.prisma.request.findFirst({
+        where: { gpayTransactionId: cleanTxId },
+        select: { id: true },
+      });
+      if (req) {
+        const byReq = await this.prisma.payment.findUnique({
+          where: { requestId: req.id },
+          include: {
+            request: true,
+            client: { select: { id: true, name: true, userId: true } },
+            provider: { select: { id: true, name: true, userId: true } },
+          },
+        });
+        if (byReq) return byReq;
+      }
+    }
+
+    // Lookup por número da referência GpayGo (tanto em live responseStatus.reference como em instructions/root)
+    if (cleanRef) {
+      const byRef = await this.prisma.payment.findFirst({
+        where: {
+          OR: [
+            { stripePaymentIntentId: cleanRef },
+            { gatewayResponse: { path: ['referenceNumber'], equals: cleanRef } },
+            { gatewayResponse: { path: ['instructions', 'referenceNumber'], equals: cleanRef } },
+            {
+              gatewayResponse: {
+                path: ['data', 'responseStatus', 'reference', 'referenceNumber'],
+                equals: cleanRef,
+              },
+            },
+          ],
+        },
+        include: {
+          request: true,
+          client: { select: { id: true, name: true, userId: true } },
+          provider: { select: { id: true, name: true, userId: true } },
+        },
+      });
+      if (byRef) return byRef;
+    }
+
+    return null;
   }
 
   async replaceFailedPaymentTransaction(
@@ -734,5 +768,502 @@ export class PaymentsRepository {
     ]);
 
     return { items, total };
+  }
+
+  // --- Fluxo Completo de Carregamento de Cartão GpayGo & Transferência Carteira -> Prestador ---
+
+  async findProfileById(profileId: string) {
+    return this.prisma.profile.findUnique({
+      where: { id: profileId },
+      include: {
+        user: { select: { id: true, name: true, email: true, phone: true, role: true } },
+      },
+    });
+  }
+
+  async ensureActiveVirtualCardForUser(
+    userId: string,
+    cardholderName?: string,
+    cardId?: string,
+  ) {
+    if (cardId) {
+      return this.prisma.card.findFirst({
+        where: { id: cardId, userId, cardType: 'virtual' },
+      });
+    }
+
+    const existing = await this.prisma.card.findFirst({
+      where: { userId, cardType: 'virtual' },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+    });
+    if (existing) return existing;
+
+    const now = new Date();
+    const lastFour = String(crypto.randomInt(1000, 10000));
+    return this.prisma.card.create({
+      data: {
+        userId,
+        cardNumber: `5067 **** **** ${lastFour}`,
+        lastFour,
+        cardholderName: (cardholderName || 'UTILIZADOR AUTONOMOUS').trim().toUpperCase(),
+        expiryMonth: now.getMonth() + 1,
+        expiryYear: now.getFullYear() + 4,
+        brand: 'Multicaixa',
+        cardType: 'virtual',
+        balance: 0,
+        currency: 'AOA',
+        isDefault: true,
+        isActive: true,
+      },
+    });
+  }
+
+  async getUserTopupUsageForAml(userId: string) {
+    const now = new Date();
+    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const countedStatuses = ['pending', 'completed'];
+
+    const [dailyAgg, monthlyAgg] = await Promise.all([
+      this.prisma.cardTopup.aggregate({
+        where: {
+          userId,
+          status: { in: countedStatuses },
+          createdAt: { gte: startOfDay },
+        },
+        _sum: { amount: true },
+      }),
+      this.prisma.cardTopup.aggregate({
+        where: {
+          userId,
+          status: { in: countedStatuses },
+          createdAt: { gte: startOfMonth },
+        },
+        _sum: { amount: true },
+      }),
+    ]);
+
+    return {
+      dailyToppedUp: dailyAgg._sum.amount || 0,
+      monthlyToppedUp: monthlyAgg._sum.amount || 0,
+    };
+  }
+
+  async createPendingCardTopup(data: {
+    cardId: string;
+    userId: string;
+    amount: number;
+    currency: string;
+    method: string;
+    providerReference: string;
+    paymentInstructions: Record<string, unknown>;
+  }) {
+    return this.prisma.cardTopup.create({
+      data: {
+        cardId: data.cardId,
+        userId: data.userId,
+        amount: data.amount,
+        currency: data.currency,
+        method: data.method,
+        status: 'pending',
+        providerReference: data.providerReference,
+        paymentInstructions: data.paymentInstructions as Prisma.InputJsonValue,
+        amlChecked: true,
+      },
+    });
+  }
+
+  async findCardTopupByProviderReference(
+    transactionId?: string | null,
+    referenceNumber?: string | null,
+  ) {
+    const cleanTxId = (transactionId || '').trim();
+    const cleanRef = (referenceNumber || '').trim();
+
+    if (cleanTxId) {
+      const byTx = await this.prisma.cardTopup.findUnique({
+        where: { providerReference: cleanTxId },
+        include: {
+          card: true,
+          user: { select: { id: true, name: true, email: true, phone: true } },
+        },
+      });
+      if (byTx) return byTx;
+    }
+
+    if (cleanRef) {
+      const byRef = await this.prisma.cardTopup.findFirst({
+        where: {
+          OR: [
+            { providerReference: cleanRef },
+            { paymentInstructions: { path: ['referenceNumber'], equals: cleanRef } },
+            { paymentInstructions: { path: ['reference'], equals: cleanRef } },
+          ],
+        },
+        include: {
+          card: true,
+          user: { select: { id: true, name: true, email: true, phone: true } },
+        },
+      });
+      if (byRef) return byRef;
+    }
+
+    return null;
+  }
+
+  async confirmCardTopupTransaction(topupId: string, confirmedBy: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const topup = await tx.cardTopup.findUnique({ where: { id: topupId } });
+      if (!topup) return null;
+
+      if (topup.status === 'completed') {
+        const card = await tx.card.findUnique({ where: { id: topup.cardId } });
+        return { topup, updatedCard: card, alreadyCompleted: true };
+      }
+
+      const card = await tx.card.findUnique({ where: { id: topup.cardId } });
+      const balanceBefore = card?.balance ?? 0;
+
+      const updatedCard = await tx.card.update({
+        where: { id: topup.cardId },
+        data: { balance: { increment: topup.amount } },
+      });
+
+      const updatedTopup = await tx.cardTopup.update({
+        where: { id: topup.id },
+        data: {
+          status: 'completed',
+          confirmedBy,
+          confirmedAt: new Date(),
+        },
+      });
+
+      await tx.cardTransaction.create({
+        data: {
+          cardId: topup.cardId,
+          userId: topup.userId,
+          type: 'topup',
+          direction: 'credit',
+          amount: topup.amount,
+          balanceBefore,
+          balanceAfter: updatedCard.balance,
+          currency: topup.currency || 'AOA',
+          status: 'completed',
+          method: topup.method,
+          reference: topup.providerReference,
+          description: `Carregamento de cartão confirmado via GpayGo (${topup.providerReference})`,
+        },
+      });
+
+      return { topup: updatedTopup, updatedCard, alreadyCompleted: false };
+    });
+  }
+
+  async markCardTopupFailed(topupId: string) {
+    return this.prisma.cardTopup.update({
+      where: { id: topupId },
+      data: { status: 'failed' },
+    });
+  }
+
+  /**
+   * Executa atomicamente o pagamento de serviço usando o saldo digital do cartão do cliente:
+   * 1. Valida e debita o cartão do cliente (com protecção anti-double-spending via balance >= amount).
+   * 2. Regista movimento de débito no razão do cartão do cliente.
+   * 3. Credita automaticamente a carteira/cartão virtual do prestador e regista movimento de crédito.
+   * 4. Cria Payment (succeeded), emite Fatura (Invoice) e sincroniza o Request (paid).
+   */
+  async executeWalletToProviderTransferAtomic(data: {
+    requestId?: string | null;
+    clientId: string;
+    clientUserId: string;
+    clientName: string;
+    providerId: string;
+    providerUserId: string;
+    providerName: string;
+    cardId?: string;
+    amount: number;
+    currency: string;
+    agreedAmount: number;
+    serviceFee: number;
+    urgentBonus: number;
+    providerNet: number;
+    platformNet: number;
+    isUrgent: boolean;
+    transactionRef: string;
+    serviceName: string;
+  }) {
+    const now = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Localizar e validar cartão virtual activo do cliente
+      const clientCard = data.cardId
+        ? await tx.card.findFirst({
+            where: { id: data.cardId, userId: data.clientUserId, isActive: true },
+          })
+        : await tx.card.findFirst({
+            where: { userId: data.clientUserId, cardType: 'virtual', isActive: true },
+            orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+          });
+
+      if (!clientCard) {
+        throw new BadRequestException(
+          'Nenhum cartão virtual activo encontrado para o cliente. Verifique a sua conta ou reactive o cartão.',
+        );
+      }
+
+      if (clientCard.blockedByAdmin) {
+        throw new BadRequestException(
+          'O seu cartão virtual encontra-se bloqueado pela administração.',
+        );
+      }
+
+      if (clientCard.balance < data.amount) {
+        throw new BadRequestException(
+          `Saldo insuficiente no seu cartão (disponível: ${clientCard.balance} ${clientCard.currency}, necessário: ${data.amount} ${clientCard.currency}). Carregue o seu cartão via referência GpayGo antes de pagar.`,
+        );
+      }
+
+      if (clientCard.perTransactionLimit && data.amount > clientCard.perTransactionLimit) {
+        throw new BadRequestException(
+          `Valor excede o limite por transação do cartão (${clientCard.perTransactionLimit} ${clientCard.currency}).`,
+        );
+      }
+
+      if (clientCard.dailySpendLimit || clientCard.monthlySpendLimit) {
+        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const [dailySpend, monthlySpend] = await Promise.all([
+          clientCard.dailySpendLimit
+            ? tx.cardTransaction.aggregate({
+                where: {
+                  cardId: clientCard.id,
+                  direction: 'debit',
+                  status: 'completed',
+                  createdAt: { gte: startOfDay },
+                },
+                _sum: { amount: true },
+              })
+            : Promise.resolve({ _sum: { amount: 0 } }),
+          clientCard.monthlySpendLimit
+            ? tx.cardTransaction.aggregate({
+                where: {
+                  cardId: clientCard.id,
+                  direction: 'debit',
+                  status: 'completed',
+                  createdAt: { gte: startOfMonth },
+                },
+                _sum: { amount: true },
+              })
+            : Promise.resolve({ _sum: { amount: 0 } }),
+        ]);
+
+        if (
+          clientCard.dailySpendLimit &&
+          (dailySpend._sum.amount || 0) + data.amount > clientCard.dailySpendLimit
+        ) {
+          throw new BadRequestException(
+            `Limite diário de utilização do cartão excedido (${clientCard.dailySpendLimit} ${clientCard.currency}).`,
+          );
+        }
+        if (
+          clientCard.monthlySpendLimit &&
+          (monthlySpend._sum.amount || 0) + data.amount > clientCard.monthlySpendLimit
+        ) {
+          throw new BadRequestException(
+            `Limite mensal de utilização do cartão excedido (${clientCard.monthlySpendLimit} ${clientCard.currency}).`,
+          );
+        }
+      }
+
+      // 2. Débito atómico protegido contra corrida (anti-double-spending)
+      const debitRes = await tx.card.updateMany({
+        where: { id: clientCard.id, balance: { gte: data.amount }, isActive: true },
+        data: { balance: { decrement: data.amount } },
+      });
+      if (debitRes.count === 0) {
+        throw new BadRequestException(
+          'Saldo insuficiente no seu cartão para concluir a transacção.',
+        );
+      }
+
+      const updatedClientCard = (await tx.card.findUnique({ where: { id: clientCard.id } }))!;
+      const clientBalanceBefore = updatedClientCard.balance + data.amount;
+
+      await tx.cardTransaction.create({
+        data: {
+          cardId: clientCard.id,
+          userId: data.clientUserId,
+          type: 'service_payment',
+          direction: 'debit',
+          amount: data.amount,
+          balanceBefore: clientBalanceBefore,
+          balanceAfter: updatedClientCard.balance,
+          currency: data.currency,
+          status: 'completed',
+          method: 'wallet',
+          reference: data.transactionRef,
+          description: `Pagamento de serviço a ${data.providerName} (${data.serviceName})`,
+        },
+      });
+
+      // 3. Crédito automático na carteira/cartão virtual do prestador
+      let providerCard = await tx.card.findFirst({
+        where: { userId: data.providerUserId, cardType: 'virtual', isActive: true },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+      });
+
+      if (!providerCard) {
+        const lastFour = String(crypto.randomInt(1000, 10000));
+        providerCard = await tx.card.create({
+          data: {
+            userId: data.providerUserId,
+            cardNumber: `5067 **** **** ${lastFour}`,
+            lastFour,
+            cardholderName: data.providerName.trim().toUpperCase(),
+            expiryMonth: now.getMonth() + 1,
+            expiryYear: now.getFullYear() + 4,
+            brand: 'Multicaixa',
+            cardType: 'virtual',
+            balance: 0,
+            currency: data.currency,
+            isDefault: true,
+            isActive: true,
+          },
+        });
+      }
+
+      const providerCreditAmount = data.providerNet > 0 ? data.providerNet : data.amount;
+      const providerBalanceBefore = providerCard.balance;
+      const updatedProviderCard = await tx.card.update({
+        where: { id: providerCard.id },
+        data: { balance: { increment: providerCreditAmount } },
+      });
+
+      await tx.cardTransaction.create({
+        data: {
+          cardId: providerCard.id,
+          userId: data.providerUserId,
+          type: 'service_payment',
+          direction: 'credit',
+          amount: providerCreditAmount,
+          balanceBefore: providerBalanceBefore,
+          balanceAfter: updatedProviderCard.balance,
+          currency: data.currency,
+          status: 'completed',
+          method: 'wallet',
+          reference: data.transactionRef,
+          description: `Recebimento de serviço pago por ${data.clientName} (${data.serviceName})`,
+        },
+      });
+
+      // 4. Criar Payment já liquidado + Fatura automática + Actualizar Request
+      const payment = await tx.payment.create({
+        data: {
+          requestId: data.requestId || null,
+          clientId: data.clientId,
+          providerId: data.providerId,
+          amount: data.amount,
+          currency: data.currency,
+          status: 'succeeded',
+          stripePaymentIntentId: data.transactionRef,
+          paidAt: now,
+          isUrgent: data.isUrgent,
+          escrowStatus: 'released',
+          releasedAt: now,
+          agreedAmount: data.agreedAmount,
+          requestFee: 0,
+          serviceFee: data.serviceFee,
+          urgentBonus: data.urgentBonus,
+          providerNet: providerCreditAmount,
+          platformNet: data.platformNet,
+          discountAmount: 0,
+          gatewayProvider: 'internal_wallet',
+          gatewayResponse: {
+            method: 'wallet',
+            clientCardId: clientCard.id,
+            providerCardId: providerCard.id,
+            clientBalanceBefore,
+            clientBalanceAfter: updatedClientCard.balance,
+            providerBalanceBefore,
+            providerBalanceAfter: updatedProviderCard.balance,
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      const invoiceNumber = `INV-${now.getFullYear()}-${crypto.randomInt(100000, 999999)}`;
+      const invoice = await tx.invoice.create({
+        data: {
+          invoiceNumber,
+          paymentId: payment.id,
+          requestId: data.requestId || null,
+          clientId: data.clientId,
+          providerId: data.providerId,
+          subtotal: data.agreedAmount,
+          discountAmount: 0,
+          urgentBonus: data.urgentBonus,
+          platformFee: data.platformNet,
+          totalAmount: data.amount,
+          providerNet: providerCreditAmount,
+          currency: data.currency,
+          status: 'issued',
+          items: [
+            {
+              description: data.serviceName,
+              quantity: 1,
+              unitPrice: data.agreedAmount,
+              total: data.agreedAmount,
+            },
+          ],
+          metadata: {
+            paymentMethod: 'wallet',
+            clientName: data.clientName,
+            providerName: data.providerName,
+          },
+        },
+      });
+
+      if (data.requestId) {
+        await tx.request.update({
+          where: { id: data.requestId },
+          data: {
+            paymentStatus: 'paid',
+            paymentMethod: 'wallet',
+            stripePaymentIntentId: data.transactionRef,
+            paidAt: now,
+            isUrgent: data.isUrgent,
+            escrowStatus: 'released',
+            releasedAt: now,
+            agreedAmount: data.agreedAmount,
+            clientTotal: data.amount,
+            requestFee: 0,
+            serviceFee: data.serviceFee,
+            urgentBonus: data.urgentBonus,
+            providerNet: providerCreditAmount,
+            platformNet: data.platformNet,
+            providerReleasedAmount: providerCreditAmount,
+            providerHeldAmount: 0,
+          },
+        });
+      }
+
+      return {
+        payment,
+        invoice,
+        clientWallet: {
+          cardId: updatedClientCard.id,
+          balanceBefore: clientBalanceBefore,
+          balanceAfter: updatedClientCard.balance,
+          debitedAmount: data.amount,
+          currency: data.currency,
+        },
+        providerWallet: {
+          cardId: updatedProviderCard.id,
+          balanceBefore: providerBalanceBefore,
+          balanceAfter: updatedProviderCard.balance,
+          creditedAmount: providerCreditAmount,
+          currency: data.currency,
+        },
+      };
+    });
   }
 }

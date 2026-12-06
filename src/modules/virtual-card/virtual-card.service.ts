@@ -12,6 +12,7 @@ import { VirtualCardRepository } from './virtual-card.repository.js';
 import { AuditService } from '../audit/audit.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { FinancialAuditService } from '../security/financial-audit.service.js';
+import { PaymentGatewayService } from '../payments/payment-gateway.service.js';
 import { IssueVirtualCardDto } from './dto/issue-virtual-card.dto.js';
 import { VirtualCardTopupDto } from './dto/virtual-card-topup.dto.js';
 import {
@@ -32,6 +33,7 @@ export class VirtualCardService {
     private readonly auditService: AuditService,
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly financialAuditService?: FinancialAuditService,
+    @Optional() private readonly paymentGatewayService?: PaymentGatewayService,
   ) {}
 
   private getAmlLimits() {
@@ -250,26 +252,50 @@ export class VirtualCardService {
     // Métodos assíncronos (Transferência Bancária / Referência Multicaixa / Express / GPAY)
     if (method !== 'instant' && this.repository.createPendingTopup) {
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-      const paymentInstructions =
-        method === 'bank_transfer'
-          ? {
-              method: 'bank_transfer',
-              bankName: 'BAI / BFA — Conta Recargas Autonomous',
-              iban: 'AO06004000001234567890123',
-              beneficiary: 'AUTONOMOUS PAGAMENTOS LDA',
-              reference: providerReference,
-              amount: dto.amount,
-              currency: card.currency || 'AOA',
-              expiresAt,
-            }
-          : {
-              method,
-              entity: '00950',
-              reference: providerReference,
-              amount: dto.amount,
-              currency: card.currency || 'AOA',
-              expiresAt,
-            };
+      let finalProviderReference = providerReference;
+      let paymentInstructions: Record<string, unknown>;
+
+      if (method === 'bank_transfer') {
+        paymentInstructions = {
+          method: 'bank_transfer',
+          bankName: 'BAI / BFA — Conta Recargas Autonomous',
+          iban: 'AO06004000001234567890123',
+          beneficiary: 'AUTONOMOUS PAGAMENTOS LDA',
+          reference: providerReference,
+          amount: dto.amount,
+          currency: card.currency || 'AOA',
+          expiresAt,
+        };
+      } else if (this.paymentGatewayService) {
+        // Integração real com GpayGo para carregamento por referência Multicaixa Express / ATM
+        const charge = await this.paymentGatewayService.createCharge({
+          paymentMethod: 'reference',
+          amount: dto.amount,
+          currency: card.currency || 'AOA',
+          requestId: null,
+          clientName: card.cardholderName || 'Cliente Autonomous',
+          description: `Carregamento de cartão virtual (${card.lastFour})`,
+          transactionType: 'topup',
+        });
+        finalProviderReference = charge.transactionId;
+        paymentInstructions = {
+          method,
+          gateway: charge.provider,
+          transactionId: charge.transactionId,
+          ...charge.paymentInstructions,
+          reference:
+            (charge.paymentInstructions.referenceNumber as string) || charge.transactionId,
+        };
+      } else {
+        paymentInstructions = {
+          method,
+          entity: '11445',
+          reference: providerReference,
+          amount: dto.amount,
+          currency: card.currency || 'AOA',
+          expiresAt,
+        };
+      }
 
       const topup = await this.repository.createPendingTopup({
         cardId: card.id,
@@ -277,7 +303,7 @@ export class VirtualCardService {
         amount: dto.amount,
         currency: card.currency || 'AOA',
         method,
-        providerReference,
+        providerReference: finalProviderReference,
         paymentInstructions,
       });
 
@@ -290,7 +316,7 @@ export class VirtualCardService {
           cardId: card.id,
           amount: dto.amount,
           method,
-          providerReference,
+          providerReference: finalProviderReference,
         },
         ipAddress,
       });
@@ -305,7 +331,7 @@ export class VirtualCardService {
           currency: card.currency || 'AOA',
           status: 'pending',
           ipAddress,
-          metadata: { method, providerReference },
+          metadata: { method, providerReference: finalProviderReference },
         });
       }
 
@@ -313,7 +339,7 @@ export class VirtualCardService {
         message:
           method === 'bank_transfer'
             ? 'Instruções de transferência bancária geradas. O saldo será creditado automaticamente após confirmação.'
-            : 'Referência Multicaixa/GPAY gerada. O saldo será creditado automaticamente após confirmação do provedor.',
+            : 'Referência GpayGo (Multicaixa Express / ATM) gerada em estado pendente. O saldo será creditado automaticamente no seu cartão assim que a GpayGo confirmar via webhook.',
         topup,
         paymentInstructions,
       };

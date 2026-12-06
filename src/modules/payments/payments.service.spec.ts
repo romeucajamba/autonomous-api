@@ -112,16 +112,16 @@ describe('PaymentsService (GpayGo Exclusive Flow)', () => {
     ).rejects.toThrow(ConflictException);
   });
 
-  it('deve listar exclusivamente GpayGo reference em getAvailablePaymentMethods', async () => {
+  it('deve listar os dois métodos oficiais (wallet e GpayGo reference) em getAvailablePaymentMethods', async () => {
     const res = await service.getAvailablePaymentMethods({
       sub: 'usr-cli',
       email: 'c@t.ao',
       role: Role.CLIENT,
     });
 
-    expect(res.methods).toHaveLength(1);
-    expect(res.methods[0].code).toBe('reference');
-    expect(res.methods[0].provider).toBe('gpaygo');
+    expect(res.methods).toHaveLength(2);
+    expect(res.methods.map((m) => m.code)).toEqual(['wallet', 'reference']);
+    expect(res.methods.find((m) => m.code === 'reference')?.provider).toBe('gpaygo');
   });
 
   it('deve processar webhook oficial GpayGo validando webhook-secret-key para status Sucess/Concluído e failed', async () => {

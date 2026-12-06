@@ -192,10 +192,14 @@ export class GpayWebhookReferenceDto {
 }
 
 export class GpayWebhookDataDto {
-  @ApiProperty({ example: 'MP8W0U826', description: 'Identificador único da transação enviado na criação' })
+  @ApiPropertyOptional({
+    example: 'AUT0N0M0S6772ABCD',
+    description:
+      'Identificador único da transação enviado na criação (usado em conjunto com reference.referenceNumber para identificação).',
+  })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  transaction_id!: string;
+  transaction_id?: string;
 
   @ApiProperty({
     example: 'paid',
@@ -205,7 +209,11 @@ export class GpayWebhookDataDto {
   @IsNotEmpty()
   status!: string;
 
-  @ApiPropertyOptional({ example: 19000 })
+  @ApiPropertyOptional({
+    example: 18430,
+    description:
+      'Montante líquido com desconto da taxa GpayGo (NÃO usar como valor principal — utilizar sempre original_amount).',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
@@ -258,7 +266,11 @@ export class GpayWebhookDataDto {
   @IsNumber()
   account_balance?: number;
 
-  @ApiPropertyOptional({ example: 2700 })
+  @ApiPropertyOptional({
+    example: 19000,
+    description:
+      'Valor ORIGINAL oficial do pagamento enviado à GpayGo (sem desconto de taxas GpayGo). Campo canónico usado na confirmação e reconciliação.',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
@@ -300,7 +312,13 @@ export class GpayWebhookDto {
   @IsString()
   status?: string;
 
-  @ApiPropertyOptional({ example: 19000 })
+  @ApiPropertyOptional({ example: 19000, description: 'Valor original do pagamento (formato plano legado)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  original_amount?: number;
+
+  @ApiPropertyOptional({ example: 18430, description: 'Valor com desconto GpayGo (formato plano legado)' })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
