@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AntiFraudService } from '../security/anti-fraud.service.js';
 import { ImageUploadService } from '../../infra/upload/image/image-upload.service.js';
+import { QueuesService } from '../../infra/queues/queues.service.js';
 import { CreateBookingRequestDto } from './dto/create-booking-request.dto.js';
 import { AutoMatchBookingDto } from './dto/auto-match-booking.dto.js';
 import { QueryBookingRequestsDto } from './dto/query-booking-requests.dto.js';
@@ -35,6 +36,7 @@ export class BookingsService {
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly imageUploadService?: ImageUploadService,
     @Optional() private readonly antiFraudService?: AntiFraudService,
+    @Optional() private readonly queuesService?: QueuesService,
   ) {}
 
   /**
@@ -617,6 +619,26 @@ export class BookingsService {
         endAt: window.scheduledEndAt,
         note: `Reserva auto-match: ${created.serviceName}`,
       });
+    }
+
+    if (this.queuesService) {
+      await this.queuesService
+        .enqueueMatchingJob(
+          {
+            type: isUrgent ? 'urgent_broadcast' : 'matching_escalation',
+            requestId: created.id,
+            categoryId: dto.categoryId || null,
+            clientProfileId: clientProfile.id,
+            latitude: dto.latitude ?? null,
+            longitude: dto.longitude ?? null,
+            maxDistanceKm: dto.maxDistanceKm || 25,
+            serviceArea: dto.location.trim(),
+            attempt: 1,
+          },
+          `match-esc-${created.id}`,
+          isUrgent ? 120_000 : 600_000,
+        )
+        .catch(() => {});
     }
 
     // Cria sala de chat temporária vinculada

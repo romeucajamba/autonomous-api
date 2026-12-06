@@ -91,7 +91,7 @@ export class BookingsController {
     return this.bookingsService.getRequestById(id, user);
   }
 
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000, blockDuration: 120000 } })
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard)
@@ -121,7 +121,7 @@ export class BookingsController {
     return this.bookingsService.createRequest(dto, user, ip);
   }
 
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000, blockDuration: 120000 } })
   @Post('auto-match')
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard)
@@ -151,7 +151,7 @@ export class BookingsController {
     return this.bookingsService.autoMatchAndBook(dto, user, ip);
   }
 
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Throttle({ default: { limit: 5, ttl: 60000, blockDuration: 180000 } })
   @Post('urgent')
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(RolesGuard)

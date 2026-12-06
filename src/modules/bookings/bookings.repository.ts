@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
+import { sanitizePrismaSearchTerm } from '../../common/utils/search-sanitizer.util.js';
 import { Request, Profile, Prisma } from '../../generated/prisma/client.js';
 
 export interface FindRequestsParams {
@@ -141,7 +142,7 @@ export class BookingsRepository {
     serviceQuery: string,
     options?: { categoryId?: string; isUrgent?: boolean },
   ) {
-    const term = serviceQuery.trim();
+    const term = sanitizePrismaSearchTerm(serviceQuery, 80) || '';
 
     const where: Prisma.ProfileWhereInput = {
       role: 'professional',

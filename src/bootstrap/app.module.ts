@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
@@ -33,6 +33,8 @@ import { SmsModule } from '../infra/sms/sms.module.js';
 import { EmailModule } from '../infra/email/email.module.js';
 import { UploadModule } from '../infra/upload/upload.module.js';
 import { VerificationModule } from '../infra/verification/verification.module.js';
+import { ObservabilityModule } from '../infra/observability/observability.module.js';
+import { HttpLoggingInterceptor } from '../common/interceptors/logging.interceptor.js';
 
 import { validateEnv, getEnvFilePaths, env } from '../config/env.config.js';
 import appConfig from '../config/app.config.js';
@@ -67,6 +69,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     EmailModule,
     UploadModule,
     VerificationModule,
+    ObservabilityModule,
     // Rate Limiting global multi-nível com armazenamento distribuído em Redis (com fallback local)
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule, RedisModule],
@@ -132,6 +135,10 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     {
       provide: APP_GUARD,
       useClass: ApiThrottlerGuard,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: HttpLoggingInterceptor,
     },
   ],
 })

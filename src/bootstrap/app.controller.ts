@@ -1,4 +1,4 @@
-import { Controller, Get, Res, HttpStatus } from '@nestjs/common';
+import { Controller, Get, Res, HttpStatus, Version } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
@@ -12,7 +12,7 @@ export class AppController {
 
   @Get()
   @ApiOperation({
-    summary: 'Informações e status da API',
+    summary: 'Informações e status da API (v1 / retrocompatível)',
     description: 'Devolve o nome do serviço, ambiente em execução e versão da API.',
   })
   @ApiResponse({
@@ -21,6 +21,32 @@ export class AppController {
   })
   getInfo() {
     return this.appService.getInfo();
+  }
+
+  @Version('2')
+  @Get('info')
+  @ApiOperation({
+    summary: 'Informações e capacidades de segurança da API (v2)',
+    description:
+      'Endpoint versionado (/v2/info) demonstrando evolução de contrato sem quebrar clientes existentes na /v1.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Informações da API v2 com metadados de versionamento e segurança.',
+  })
+  getInfoV2() {
+    return {
+      ...this.appService.getInfo(),
+      apiVersion: 'v2',
+      supportedVersions: ['v1', 'v2'],
+      security: {
+        helmet: true,
+        inputSanitization: true,
+        massAssignmentProtection: true,
+        hmacWebhooks: true,
+        dualKeyRotation: true,
+      },
+    };
   }
 
   @Get('api/health')

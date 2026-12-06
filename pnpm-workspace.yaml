@@ -3,3 +3,12 @@ allowBuilds:
   '@scarf/scarf': true
   msgpackr-extract: false
   prisma: false
+  protobufjs: false
+
+overrides:
+  body-parser: '>=2.4.0'
+  multer: '>=2.5.0'
+  qs: '>=6.16.1'
+  follow-redirects: '>=1.16.2'
+  engine.io: '>=6.6.13'
+  ws: '>=8.23.0'

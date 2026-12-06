@@ -8,7 +8,9 @@ import {
   Param,
   Query,
   Headers,
+  Req,
   UseGuards,
+  Optional,
   Ip,
   HttpCode,
   HttpStatus,
@@ -23,6 +25,7 @@ import {
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PaymentsService } from './payments.service.js';
+import { IdempotencyService } from '../finance/idempotency.service.js';
 import { CreatePaymentDto, GenerateProviderReferenceDto } from './dto/create-payment.dto.js';
 import { QueryPaymentsDto } from './dto/query-payments.dto.js';
 import {
@@ -36,6 +39,7 @@ import { RolesGuard } from '../../common/guards/rbac.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { Public } from '../../common/decorators/public.decorator.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import type { Request } from 'express';
 import { Role } from '../../generated/prisma/client.js';
 import type { JwtPayload } from '../../common/types/jwt-payload.type.js';
 
@@ -44,7 +48,10 @@ import type { JwtPayload } from '../../common/types/jwt-payload.type.js';
 @UseGuards(JwtAuthGuard)
 @Controller('payments')
 export class PaymentsController {
-  constructor(private readonly paymentsService: PaymentsService) {}
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
+  ) {}
 
   @Get('methods')
   @ApiOperation({
@@ -70,9 +77,17 @@ export class PaymentsController {
   async handleGpayWebhook(
     @Body() dto: GpayWebhookDto,
     @Headers('webhook-secret-key') webhookSecretKey: string | undefined,
+    @Headers('x-gpay-signature') gpaySignature: string | undefined,
+    @Headers('x-webhook-signature') webhookSignature: string | undefined,
+    @Headers('x-webhook-timestamp') webhookTimestamp: string | undefined,
+    @Req() req: Request & { rawBody?: Buffer },
     @Ip() ip: string,
   ) {
-    return this.paymentsService.handleGpayWebhook(dto, webhookSecretKey, ip);
+    return this.paymentsService.handleGpayWebhook(dto, webhookSecretKey, ip, {
+      rawBody: req?.rawBody ?? JSON.stringify(dto),
+      signatureHeader: gpaySignature || webhookSignature,
+      timestampHeader: webhookTimestamp,
+    });
   }
 
   // --- Cupões Promocionais ---
@@ -165,6 +180,11 @@ export class PaymentsController {
       'Depois de marcar o serviço como concluído (`completed`), o prestador cria uma referência GpayGo (Entidade + Referência + Validade) que é enviada automaticamente ao cliente para efetuar o pagamento.',
   })
   @ApiParam({ name: 'requestId', description: 'UUID da solicitação de serviço concluída' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Chave única (8-128 chars) para evitar duplicação da referência em retentativas de rede',
+  })
   @ApiResponse({
     status: 201,
     description: 'Referência GpayGo gerada com sucesso e enviada ao cliente.',
@@ -173,8 +193,25 @@ export class PaymentsController {
     @Param('requestId') requestId: string,
     @Body() dto: GenerateProviderReferenceDto,
     @CurrentUser() user: JwtPayload,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Ip() ip: string,
   ) {
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          idempotencyKey,
+          scope: 'payment_reference',
+          userId: user.sub,
+          payload: {
+            requestId,
+            amount: dto.amount,
+            payment_method: dto.payment_method,
+          },
+          statusCode: HttpStatus.CREATED,
+        },
+        () => this.paymentsService.generateProviderPaymentReference(requestId, dto, user, ip),
+      );
+    }
     return this.paymentsService.generateProviderPaymentReference(requestId, dto, user, ip);
   }
 
@@ -204,12 +241,30 @@ export class PaymentsController {
     description:
       'O frontend envia exclusivamente `amount` e `payment_method` ("reference"). Os dados do cliente/prestador e da solicitação concluída são resolvidos automaticamente pelo utilizador autenticado; o backend gera `transaction_id` único (prefixo `AUT0N0M0S...`), regista o pagamento e devolve Entidade + Referência + Validade da GpayGo.',
   })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Chave única (8-128 chars) para garantir idempotência na criação do pagamento',
+  })
   @ApiResponse({ status: 201, description: 'Referência de pagamento GpayGo criada e registada com sucesso.' })
   async createPayment(
     @Body() dto: CreatePaymentDto,
     @CurrentUser() user: JwtPayload,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Ip() ip: string,
   ) {
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          idempotencyKey,
+          scope: 'payment_create',
+          userId: user.sub,
+          payload: dto,
+          statusCode: HttpStatus.CREATED,
+        },
+        () => this.paymentsService.createPayment(dto, user, ip),
+      );
+    }
     return this.paymentsService.createPayment(dto, user, ip);
   }
 

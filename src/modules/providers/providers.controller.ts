@@ -35,6 +35,10 @@ import { BlockCalendarSlotDto } from './dto/block-calendar-slot.dto.js';
 import { SubmitVerificationDto } from './dto/submit-verification.dto.js';
 import { CreateProviderPostDto } from './dto/create-provider-post.dto.js';
 import { CreateProviderCertificateDto } from './dto/create-provider-certificate.dto.js';
+import {
+  UploadCertificateMetaDto,
+  UploadPortfolioMetaDto,
+} from './dto/upload-media.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/rbac.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
@@ -243,15 +247,17 @@ export class ProvidersController {
   })
   async uploadPortfolioImage(
     @UploadedFile() file: Express.Multer.File,
-    @Body('caption') caption: string | undefined,
-    @Body('highlightTitle') highlightTitle: string | undefined,
-    @Body('postType') postType: string | undefined,
+    @Body() dto: UploadPortfolioMetaDto,
     @CurrentUser() user: JwtPayload,
     @Ip() ip: string,
   ) {
     return this.providersService.uploadPortfolioImage(
       file,
-      { caption, highlightTitle, postType },
+      {
+        caption: dto?.caption,
+        highlightTitle: dto?.highlightTitle,
+        postType: dto?.postType,
+      },
       user,
       ip,
     );
@@ -303,14 +309,13 @@ export class ProvidersController {
   })
   async uploadCertificateDocument(
     @UploadedFile() file: Express.Multer.File,
-    @Body('name') name: string | undefined,
-    @Body('documentType') documentType: string | undefined,
+    @Body() dto: UploadCertificateMetaDto,
     @CurrentUser() user: JwtPayload,
     @Ip() ip: string,
   ) {
     return this.providersService.uploadCertificateDocument(
       file,
-      { name, documentType },
+      { name: dto?.name, documentType: dto?.documentType },
       user,
       ip,
     );

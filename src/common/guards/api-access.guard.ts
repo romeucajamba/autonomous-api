@@ -61,7 +61,7 @@ export class ApiAccessGuard implements CanActivate {
     const rawAccessHeader = this.getHeader(request, 'x-api-access-token');
     if (rawAccessHeader) {
       const candidate = this.stripBearerPrefix(rawAccessHeader);
-      if (candidate && this.constantTimeEquals(candidate, expectedToken)) {
+      if (candidate && this.matchesAnyExpectedToken(candidate, expectedToken)) {
         return true;
       }
 
@@ -87,25 +87,34 @@ export class ApiAccessGuard implements CanActivate {
 
     const bearerToken = bearerMatch[1].trim();
 
-    // 2a. Comparação em tempo constante com API_ACCESS_TOKEN
-    if (this.constantTimeEquals(bearerToken, expectedToken)) {
+    // 2a. Comparação em tempo constante com API_ACCESS_TOKEN (ou API_ACCESS_TOKEN_PREVIOUS durante rotação)
+    if (this.matchesAnyExpectedToken(bearerToken, expectedToken)) {
       return true;
     }
 
-    // 2b. Permite Access Token JWT válido emitido por este servidor (obtido após login com API_ACCESS_TOKEN)
+    // 2b. Permite Access Token JWT válido emitido por este servidor (suporta rotação dual-key JWT_SECRET_PREVIOUS)
     if (this.jwtService) {
-      try {
-        const jwtSecret =
-          this.configService?.get<string>('JWT_SECRET') || env.JWT_SECRET;
-        const payload = await this.jwtService.verifyAsync<JwtPayload>(
-          bearerToken,
-          { secret: jwtSecret },
-        );
-        if (payload && payload.tokenType !== 'refresh') {
-          return true;
+      const primaryJwtSecret =
+        this.configService?.get<string>('JWT_SECRET') || env.JWT_SECRET;
+      const previousJwtSecret = (
+        this.configService?.get<string>('JWT_SECRET_PREVIOUS') ||
+        process.env.JWT_SECRET_PREVIOUS ||
+        env.JWT_SECRET_PREVIOUS ||
+        ''
+      ).trim();
+
+      for (const secret of [primaryJwtSecret, previousJwtSecret].filter(Boolean)) {
+        try {
+          const payload = await this.jwtService.verifyAsync<JwtPayload>(
+            bearerToken,
+            { secret },
+          );
+          if (payload && payload.tokenType !== 'refresh') {
+            return true;
+          }
+        } catch {
+          // Tenta chave anterior ou segue para rejeição 401
         }
-      } catch {
-        // Não é um JWT válido deste servidor; seguirá para rejeição 401 abaixo
       }
     }
 
@@ -129,6 +138,21 @@ export class ApiAccessGuard implements CanActivate {
     const fromConfig = this.configService?.get<string>('API_ACCESS_TOKEN');
     const resolved = fromConfig !== undefined ? fromConfig : env.API_ACCESS_TOKEN;
     return (resolved || '').trim();
+  }
+
+  private getPreviousToken(): string {
+    const fromConfig = this.configService?.get<string>('API_ACCESS_TOKEN_PREVIOUS');
+    const resolved =
+      fromConfig !== undefined
+        ? fromConfig
+        : process.env.API_ACCESS_TOKEN_PREVIOUS || env.API_ACCESS_TOKEN_PREVIOUS;
+    return (resolved || '').trim();
+  }
+
+  private matchesAnyExpectedToken(candidate: string, primaryExpected: string): boolean {
+    if (this.constantTimeEquals(candidate, primaryExpected)) return true;
+    const previous = this.getPreviousToken();
+    return Boolean(previous) && this.constantTimeEquals(candidate, previous);
   }
 
   private isInfrastructureProbe(request: Request): boolean {

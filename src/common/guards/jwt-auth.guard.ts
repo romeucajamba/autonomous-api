@@ -40,13 +40,30 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Token de autenticação não fornecido.');
     }
 
-    let payload: JwtPayload;
-    try {
-      const secret = this.configService.get<string>('JWT_SECRET') || env.JWT_SECRET;
-      payload = await this.jwtService.verifyAsync<JwtPayload>(token, {
-        secret,
-      });
-    } catch {
+    let payload: JwtPayload | undefined;
+    const primarySecret = this.configService.get<string>('JWT_SECRET') || env.JWT_SECRET;
+    const previousSecret = (
+      this.configService.get<string>('JWT_SECRET_PREVIOUS') ||
+      process.env.JWT_SECRET_PREVIOUS ||
+      env.JWT_SECRET_PREVIOUS ||
+      ''
+    ).trim();
+    const secretsToTry = [primarySecret, previousSecret].filter(
+      (s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx,
+    );
+
+    for (const secret of secretsToTry) {
+      try {
+        payload = await this.jwtService.verifyAsync<JwtPayload>(token, {
+          secret,
+        });
+        break;
+      } catch {
+        // tenta a chave anterior (se existir) para rotação sem downtime
+      }
+    }
+
+    if (!payload) {
       throw new UnauthorizedException('Sessão expirada ou token inválido.');
     }
 

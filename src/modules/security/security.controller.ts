@@ -20,12 +20,14 @@ import {
 import { AntiFraudService } from './anti-fraud.service.js';
 import { FinancialAuditService } from './financial-audit.service.js';
 import { DataRetentionService } from './data-retention.service.js';
+import { SecretsManagerService } from './secrets-manager.service.js';
 import {
   QueryFraudAlertsDto,
   ReviewFraudAlertDto,
   QueryFinancialAuditDto,
   RequestDataDeletionDto,
   RunRetentionPurgeDto,
+  GenerateSecretCandidateDto,
 } from './dto/security.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/rbac.guard.js';
@@ -46,6 +48,7 @@ export class SecurityController {
     private readonly antiFraudService: AntiFraudService,
     private readonly financialAuditService: FinancialAuditService,
     private readonly dataRetentionService: DataRetentionService,
+    private readonly secretsManagerService: SecretsManagerService,
   ) {}
 
   // --- Política de Privacidade, Portabilidade & Direito ao Esquecimento ---
@@ -184,5 +187,30 @@ export class SecurityController {
       dto.dryRun !== false,
       ip,
     );
+  }
+
+  // --- Gestão Segura de Segredos & Rotação Periódica de Chaves ---
+
+  @Get('secrets/rotation-status')
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @RequirePermission(Permission.MANAGE_ADMINS)
+  @ApiOperation({
+    summary: 'Auditar estado e validade de rotação de segredos (JWT, API Keys, Webhooks) sem expor valores',
+  })
+  getSecretsRotationStatus() {
+    return this.secretsManagerService.getRotationStatus();
+  }
+
+  @Post('secrets/generate-candidate')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN)
+  @RequirePermission(Permission.MANAGE_ADMINS)
+  @ApiOperation({
+    summary: 'Gerar chave criptográfica forte (CSPRNG) candidata para rotação sem downtime',
+  })
+  generateSecretCandidate(@Body() dto: GenerateSecretCandidateDto) {
+    return this.secretsManagerService.generateRotationCandidate(dto.kind);
   }
 }

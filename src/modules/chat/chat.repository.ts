@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
+import { sanitizePrismaSearchTerm } from '../../common/utils/search-sanitizer.util.js';
 import { ChatRoom, ChatMessage, Prisma } from '../../generated/prisma/client.js';
 
 @Injectable()
@@ -267,7 +268,10 @@ export class ChatRepository {
     if (params.isFlagged !== undefined) where.isFlagged = params.isFlagged;
     if (params.moderationStatus) where.moderationStatus = params.moderationStatus;
     if (params.search) {
-      where.content = { contains: params.search.trim(), mode: 'insensitive' };
+      const term = sanitizePrismaSearchTerm(params.search, 100);
+      if (term) {
+        where.content = { contains: term, mode: 'insensitive' };
+      }
     }
 
     const [messages, total] = await Promise.all([

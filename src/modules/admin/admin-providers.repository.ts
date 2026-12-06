@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
+import { sanitizePrismaSearchTerm } from '../../common/utils/search-sanitizer.util.js';
 import { Prisma } from '../../generated/prisma/client.js';
 
 @Injectable()
@@ -21,12 +22,14 @@ export class AdminProvidersRepository {
     }
 
     if (params.search) {
-      const term = params.search.trim();
-      where.OR = [
-        { name: { contains: term, mode: 'insensitive' } },
-        { workArea: { contains: term, mode: 'insensitive' } },
-        { phone: { contains: term, mode: 'insensitive' } },
-      ];
+      const term = sanitizePrismaSearchTerm(params.search, 100);
+      if (term) {
+        where.OR = [
+          { name: { contains: term, mode: 'insensitive' } },
+          { workArea: { contains: term, mode: 'insensitive' } },
+          { phone: { contains: term, mode: 'insensitive' } },
+        ];
+      }
     }
 
     const [items, total] = await Promise.all([
@@ -202,8 +205,14 @@ export class AdminProvidersRepository {
   }) {
     const where: Prisma.AuditLogWhereInput = {};
     if (params.userId) where.userId = params.userId;
-    if (params.action) where.action = { contains: params.action, mode: 'insensitive' };
-    if (params.entity) where.entity = { contains: params.entity, mode: 'insensitive' };
+    if (params.action) {
+      const action = sanitizePrismaSearchTerm(params.action, 80);
+      if (action) where.action = { contains: action, mode: 'insensitive' };
+    }
+    if (params.entity) {
+      const entity = sanitizePrismaSearchTerm(params.entity, 80);
+      if (entity) where.entity = { contains: entity, mode: 'insensitive' };
+    }
 
     const [items, total] = await Promise.all([
       this.prisma.auditLog.findMany({

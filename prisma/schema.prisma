@@ -1135,3 +1135,119 @@ model DataDeletionRequest {
   @@index([userId, status])
   @@map("data_deletion_requests")
 }
+
+// ------------------------------------------------------------------------------
+// Secção 26 — Reconciliação Financeira, Idempotência & Replay de Webhooks
+// ------------------------------------------------------------------------------
+
+model FinancialIdempotencyRecord {
+  id             String   @id @default(uuid())
+  idempotencyKey String   @map("idempotency_key")
+  scope          String // 'payment_create' | 'payment_reference' | 'withdrawal_create' | 'refund_create'
+  userId         String   @map("user_id")
+  requestHash    String   @map("request_hash")
+  status         String   @default("in_progress") // 'in_progress' | 'completed' | 'failed'
+  statusCode     Int?     @map("status_code")
+  responseBody   Json?    @map("response_body")
+  resourceId     String?  @map("resource_id")
+  expiresAt      DateTime @map("expires_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([scope, userId, idempotencyKey])
+  @@index([expiresAt])
+  @@map("financial_idempotency_records")
+}
+
+model WebhookEventLog {
+  id              String    @id @default(uuid())
+  provider        String    @default("gpaygo")
+  eventType       String    @map("event_type")
+  transactionId   String?   @map("transaction_id")
+  externalEventId String?   @map("external_event_id")
+  payload         Json
+  signatureValid  Boolean   @default(false) @map("signature_valid")
+  status          String    @default("received") // 'received' | 'processed' | 'failed' | 'replayed' | 'ignored'
+  attempts        Int       @default(1)
+  lastError       String?   @map("last_error")
+  paymentId       String?   @map("payment_id")
+  ipAddress       String?   @map("ip_address")
+  processedAt     DateTime? @map("processed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@index([provider, status, createdAt(sort: Desc)])
+  @@index([transactionId])
+  @@map("webhook_event_logs")
+}
+
+model ReconciliationRun {
+  id                       String                      @id @default(uuid())
+  triggeredBy              String                      @default("scheduler") @map("triggered_by")
+  scope                    String                      @default("full") // 'full' | 'gateway' | 'wallets' | 'webhooks'
+  lookbackHours            Int                         @default(24) @map("lookback_hours")
+  status                   String                      @default("running") // 'running' | 'completed' | 'completed_with_discrepancies' | 'failed'
+  paymentsChecked          Int                         @default(0) @map("payments_checked")
+  gatewayMatched           Int                         @default(0) @map("gateway_matched")
+  walletsChecked           Int                         @default(0) @map("wallets_checked")
+  webhooksReprocessed      Int                         @default(0) @map("webhooks_reprocessed")
+  discrepanciesFound       Int                         @default(0) @map("discrepancies_found")
+  totalDiscrepancyAmount   Int                         @default(0) @map("total_discrepancy_amount")
+  summary                  Json?
+  startedAt                DateTime                    @default(now()) @map("started_at")
+  completedAt              DateTime?                   @map("completed_at")
+  discrepancies            ReconciliationDiscrepancy[]
+
+  @@index([status, startedAt(sort: Desc)])
+  @@map("reconciliation_runs")
+}
+
+model ReconciliationDiscrepancy {
+  id             String                     @id @default(uuid())
+  runId          String                     @map("run_id")
+  run            ReconciliationRun          @relation(fields: [runId], references: [id], onDelete: Cascade)
+  category       String // 'gateway_status_mismatch' | 'gateway_amount_mismatch' | 'missing_in_gateway' | 'missing_in_internal' | 'wallet_balance_mismatch' | 'split_mismatch' | 'escrow_mismatch' | 'unconfirmed_webhook' | 'stale_pending_payment'
+  severity       String                     @default("medium") // 'low' | 'medium' | 'high' | 'critical'
+  entityType     String                     @map("entity_type") // 'Payment' | 'Card' | 'WebhookEventLog'
+  entityId       String                     @map("entity_id")
+  transactionId  String?                    @map("transaction_id")
+  expectedAmount Int?                       @map("expected_amount")
+  actualAmount   Int?                       @map("actual_amount")
+  deltaAmount    Int                        @default(0) @map("delta_amount")
+  currency       String                     @default("AOA")
+  status         String                     @default("open") // 'open' | 'investigating' | 'adjusted' | 'resolved' | 'dismissed'
+  description    String
+  evidence       Json?
+  reviewedBy     String?                    @map("reviewed_by")
+  reviewedAt     DateTime?                  @map("reviewed_at")
+  resolutionNote String?                    @map("resolution_note")
+  createdAt      DateTime                   @default(now()) @map("created_at")
+  updatedAt      DateTime                   @updatedAt @map("updated_at")
+  adjustments    ReconciliationAdjustment[]
+
+  @@index([status, severity, createdAt(sort: Desc)])
+  @@index([category, status])
+  @@index([entityType, entityId])
+  @@map("reconciliation_discrepancies")
+}
+
+model ReconciliationAdjustment {
+  id                  String                    @id @default(uuid())
+  discrepancyId       String                    @map("discrepancy_id")
+  discrepancy         ReconciliationDiscrepancy @relation(fields: [discrepancyId], references: [id], onDelete: Cascade)
+  adjustmentType      String                    @map("adjustment_type") // 'wallet_credit' | 'wallet_debit' | 'payment_status_sync' | 'webhook_reprocess' | 'manual_writeoff' | 'note_only'
+  entityType          String                    @map("entity_type")
+  entityId            String                    @map("entity_id")
+  amountDelta         Int                       @default(0) @map("amount_delta")
+  currency            String                    @default("AOA")
+  previousState       Json?                     @map("previous_state")
+  newState            Json?                     @map("new_state")
+  reason              String
+  performedByUserId   String                    @map("performed_by_user_id")
+  financialAuditLogId String?                   @map("financial_audit_log_id")
+  createdAt           DateTime                  @default(now()) @map("created_at")
+
+  @@index([discrepancyId, createdAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@map("reconciliation_adjustments")
+}

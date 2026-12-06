@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
+import { sanitizePrismaSearchTerm } from '../../common/utils/search-sanitizer.util.js';
 import {
   User,
   Profile,
@@ -61,12 +62,14 @@ export class AdminUsersRepository {
     }
 
     if (params.search) {
-      const term = params.search.trim();
-      where.OR = [
-        { name: { contains: term, mode: 'insensitive' } },
-        { email: { contains: term, mode: 'insensitive' } },
-        { phone: { contains: term, mode: 'insensitive' } },
-      ];
+      const term = sanitizePrismaSearchTerm(params.search, 100);
+      if (term) {
+        where.OR = [
+          { name: { contains: term, mode: 'insensitive' } },
+          { email: { contains: term, mode: 'insensitive' } },
+          { phone: { contains: term, mode: 'insensitive' } },
+        ];
+      }
     }
 
     const [users, total] = await Promise.all([

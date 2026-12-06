@@ -20,7 +20,8 @@ export interface FinancialAuditEntryInput {
     | 'wallet_topup'
     | 'wallet_transfer'
     | 'card_topup_initiated'
-    | 'card_topup_confirmed';
+    | 'card_topup_confirmed'
+    | 'reconciliation_adjustment';
   entity: string;
   entityId: string;
   actorUserId?: string | null;
@@ -70,7 +71,7 @@ export class FinancialAuditService {
   /**
    * Regista uma transação financeira na trilha imutável encadeada por SHA-256
    */
-  async record(input: FinancialAuditEntryInput): Promise<void> {
+  async record(input: FinancialAuditEntryInput): Promise<string | void> {
     try {
       const latest = await this.prisma.financialAuditLog.findFirst({
         orderBy: { createdAt: 'desc' },
@@ -94,7 +95,7 @@ export class FinancialAuditService {
         status: input.status,
       });
 
-      await this.prisma.financialAuditLog.create({
+      const created = await this.prisma.financialAuditLog.create({
         data: {
           transactionType: input.transactionType,
           entity: input.entity,
@@ -111,6 +112,7 @@ export class FinancialAuditService {
           entryHash,
         },
       });
+      return created?.id;
     } catch (err) {
       this.logger.error(
         `[FINANCIAL_AUDIT_ERROR] Falha ao gravar auditoria financeira (${input.transactionType} ${input.entity}:${input.entityId}): ${err instanceof Error ? err.message : String(err)}`,

@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
 import { env } from '../../config/env.config.js';
+import { WebhookSignatureService } from '../security/webhook-signature.service.js';
 
 export interface GatewayChargeInput {
   paymentMethod: 'reference';
@@ -57,6 +58,10 @@ export type NormalizedWebhookStatus = 'succeeded' | 'failed' | 'canceled' | 'pen
 @Injectable()
 export class PaymentGatewayService {
   private readonly logger = new Logger(PaymentGatewayService.name);
+
+  constructor(
+    @Optional() private readonly webhookSignatureService?: WebhookSignatureService,
+  ) {}
 
   /**
    * Gera um transaction_id único iniciado com `AUT0N0M0S` e sufixo variável criptográfico
@@ -259,31 +264,68 @@ export class PaymentGatewayService {
     };
   }
 
-  /**
-   * Valida a chave secreta do webhook GpayGo (`req.headers["webhook-secret-key"]`)
-   * contra `GPAY_WEBHOOK_SECRET_KEY` do .env em tempo constante.
-   */
-  verifyWebhookSecretKey(providedSecretKey?: string): boolean {
-    if (!providedSecretKey || !providedSecretKey.trim()) return false;
-    const expected = (
+  private getWebhookSecrets(): string[] {
+    const active = (
       process.env.GPAY_WEBHOOK_SECRET_KEY ||
       env.GPAY_WEBHOOK_SECRET_KEY ||
       ''
     ).trim();
-    if (!expected) return false;
+    const previous = (
+      process.env.GPAY_WEBHOOK_SECRET_KEY_PREVIOUS ||
+      env.GPAY_WEBHOOK_SECRET_KEY_PREVIOUS ||
+      ''
+    ).trim();
+    return [active, previous].filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx);
+  }
+
+  /**
+   * Valida a chave secreta do webhook GpayGo (`req.headers["webhook-secret-key"]`)
+   * contra `GPAY_WEBHOOK_SECRET_KEY` (e `GPAY_WEBHOOK_SECRET_KEY_PREVIOUS` durante rotação) em tempo constante.
+   */
+  verifyWebhookSecretKey(providedSecretKey?: string): boolean {
+    const secrets = this.getWebhookSecrets();
+    if (!providedSecretKey || !providedSecretKey.trim() || secrets.length === 0) return false;
+
+    if (this.webhookSignatureService) {
+      return this.webhookSignatureService.verifySecretKey(providedSecretKey, secrets);
+    }
 
     const digestProvided = crypto
       .createHash('sha256')
       .update(providedSecretKey.trim())
       .digest();
-    const digestExpected = crypto.createHash('sha256').update(expected).digest();
-    return crypto.timingSafeEqual(digestProvided, digestExpected);
+    return secrets.some((expected) => {
+      const digestExpected = crypto.createHash('sha256').update(expected).digest();
+      return crypto.timingSafeEqual(digestProvided, digestExpected);
+    });
   }
 
   /**
-   * Autentica o webhook GpayGo via `webhook-secret-key` (padrão oficial GpayGo).
+   * Autentica o webhook GpayGo via HMAC-SHA256 (`X-Gpay-Signature` / `X-Webhook-Signature` + anti-replay `X-Webhook-Timestamp`)
+   * ou via cabeçalho `webhook-secret-key` (padrão oficial GpayGo) com suporte a rotação dual-key.
    */
-  verifyWebhookAuth(webhookSecretKey?: string): boolean {
+  verifyWebhookAuth(
+    webhookSecretKey?: string,
+    options?: {
+      rawBody?: Buffer | string;
+      signatureHeader?: string;
+      timestampHeader?: string;
+    },
+  ): boolean {
+    const secrets = this.getWebhookSecrets();
+    if (secrets.length === 0) return false;
+
+    if (options?.signatureHeader && options.rawBody !== undefined) {
+      const verifier = this.webhookSignatureService ?? new WebhookSignatureService();
+      const result = verifier.verifyHmacSignature({
+        rawPayload: options.rawBody,
+        signatureHeader: options.signatureHeader,
+        timestampHeader: options.timestampHeader,
+        secrets,
+      });
+      return result.valid;
+    }
+
     return this.verifyWebhookSecretKey(webhookSecretKey);
   }
 }

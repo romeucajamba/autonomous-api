@@ -42,6 +42,8 @@ import { QueuesService } from './queues.service.js';
     }),
     BullModule.registerQueue(
       { name: QUEUE_NAMES.NOTIFICATIONS },
+      { name: QUEUE_NAMES.PAYMENTS },
+      { name: QUEUE_NAMES.MATCHING },
       { name: QUEUE_NAMES.PAYMENT_RECONCILIATION },
     ),
   ],

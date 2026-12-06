@@ -1,5 +1,6 @@
 import { LoggerService, LogLevel } from '@nestjs/common';
 import { env } from '../../config/env.config.js';
+import { getRequestContext } from '../../infra/observability/request-context.storage.js';
 
 const SENSITIVE_KEYS = new Set([
   'password',
@@ -131,11 +132,23 @@ export class StructuredJsonLogger implements LoggerService {
       normalizedMessage = String(message);
     }
 
+    const reqCtx = getRequestContext();
+    const correlationFields: Record<string, unknown> = reqCtx
+      ? {
+          request_id: reqCtx.requestId,
+          tenant_id: reqCtx.tenantId,
+          ...(reqCtx.traceId ? { trace_id: reqCtx.traceId } : {}),
+          ...(reqCtx.spanId ? { span_id: reqCtx.spanId } : {}),
+          ...(reqCtx.userId ? { user_id: reqCtx.userId } : {}),
+        }
+      : {};
+
     const entry: Record<string, unknown> = {
       timestamp: new Date().toISOString(),
       level,
       service: env.APP_NAME,
       environment: env.NODE_ENV,
+      ...correlationFields,
       ...(typeof normalizedMessage === 'object' && normalizedMessage !== null
         ? (normalizedMessage as Record<string, unknown>)
         : { message: normalizedMessage }),

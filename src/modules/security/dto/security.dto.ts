@@ -130,3 +130,14 @@ export class RunRetentionPurgeDto {
   @IsBoolean()
   dryRun?: boolean = true;
 }
+
+export class GenerateSecretCandidateDto {
+  @ApiProperty({
+    enum: ['jwt', 'api_access_token', 'webhook_secret', 'encryption_key'],
+    example: 'jwt',
+    description: 'Tipo de segredo a gerar para rotação periódica sem downtime',
+  })
+  @IsString()
+  @IsIn(['jwt', 'api_access_token', 'webhook_secret', 'encryption_key'])
+  kind!: 'jwt' | 'api_access_token' | 'webhook_secret' | 'encryption_key';
+}

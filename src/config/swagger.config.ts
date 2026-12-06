@@ -110,6 +110,11 @@ export const SWAGGER_TAGS: ReadonlyArray<{ name: string; description: string }> 
       'Upload (guardar), leitura de metadados, substituição (alterar) e remoção (apagar) de imagens e documentos no Cloudinary via Multer, devolvendo URLs seguras para persistência na base de dados',
   },
   {
+    name: 'Observabilidade & Infra-estrutura',
+    description:
+      'Monitorização em tempo real (latência p50/p95/p99, taxa de erro, event loop, exportação Prometheus), alertas operacionais, filas assíncronas BullMQ (notificações, pagamentos, matching, reconciliação) e métricas de negócio (pedidos/hora, taxa de conclusão)',
+  },
+  {
     name: 'Saúde do Sistema',
     description:
       'Verificação de conectividade e estado dos serviços dependentes (PostgreSQL e Redis)',

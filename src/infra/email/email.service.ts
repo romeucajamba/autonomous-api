@@ -74,9 +74,9 @@ export class EmailService {
     ).trim();
 
     const apiKey = (
-      process.env.BREVO_API_KEY ||
-      this.configService?.get<string>('BREVO_API_KEY') ||
-      env.BREVO_API_KEY ||
+      process.env.BREVO_API_KEY ??
+      this.configService?.get<string>('BREVO_API_KEY') ??
+      env.BREVO_API_KEY ??
       ''
     ).trim();
 

@@ -6,6 +6,8 @@ import {
   Body,
   Param,
   Query,
+  Headers,
+  Optional,
   UseGuards,
   Ip,
   HttpCode,
@@ -16,10 +18,12 @@ import {
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
+  ApiHeader,
   ApiParam,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { RefundsService } from './refunds.service.js';
+import { IdempotencyService } from '../finance/idempotency.service.js';
 import { CreateRefundDto } from './dto/create-refund.dto.js';
 import { ReviewRefundDto } from './dto/review-refund.dto.js';
 import { QueryRefundsDto } from './dto/query-refunds.dto.js';
@@ -37,7 +41,10 @@ import type { JwtPayload } from '../../common/types/jwt-payload.type.js';
 @UseGuards(JwtAuthGuard)
 @Controller('refunds')
 export class RefundsController {
-  constructor(private readonly refundsService: RefundsService) {}
+  constructor(
+    private readonly refundsService: RefundsService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
+  ) {}
 
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post()
@@ -49,12 +56,30 @@ export class RefundsController {
     description:
       'Aprovação automática para casos simples em escrow; aprovação manual para casos de disputa. Reverte proporcionalmente a comissão da plataforma.',
   })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Chave única (8-128 chars) para garantir idempotência e evitar reembolsos duplicados',
+  })
   @ApiResponse({ status: 200, description: 'Reembolso registado ou processado com sucesso.' })
   async createRefund(
     @Body() dto: CreateRefundDto,
     @CurrentUser() user: JwtPayload,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Ip() ip: string,
   ) {
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          idempotencyKey,
+          scope: 'refund_create',
+          userId: user.sub,
+          payload: dto,
+          statusCode: HttpStatus.OK,
+        },
+        () => this.refundsService.createRefund(dto, user, ip),
+      );
+    }
     return this.refundsService.createRefund(dto, user, ip);
   }
 

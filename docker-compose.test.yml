@@ -1,0 +1,201 @@
+services:
+  # ============================================================================
+  # 1. PostgreSQL 18 (Base de Dados Isolada para Testes Reais & DR)
+  # ============================================================================
+  postgres-test:
+    image: postgres:18-alpine
+    container_name: autonomous-postgres-test
+    environment:
+      POSTGRES_USER: ${TEST_DB_USER:-autonomous_test}
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:-autonomous_test_pass_2026}
+      POSTGRES_DB: ${TEST_DB_NAME:-autonomous_test_db}
+    ports:
+      - "${TEST_DB_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${TEST_DB_USER:-autonomous_test} -d ${TEST_DB_NAME:-autonomous_test_db}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - autonomous-test-net
+
+  # ============================================================================
+  # 2. Redis 7 (Cache + BullMQ Filas Reais: notifications, payments, matching)
+  # ============================================================================
+  redis-test:
+    image: redis:7-alpine
+    container_name: autonomous-redis-test
+    command: >
+      redis-server
+      --requirepass ${TEST_REDIS_PASSWORD:-redis_test_pass_2026}
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy noeviction
+    ports:
+      - "${TEST_REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${TEST_REDIS_PASSWORD:-redis_test_pass_2026}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - autonomous-test-net
+
+  # ============================================================================
+  # 3. Autonomous API (Build Real + Migrações Prisma + Workers + Observabilidade)
+  # ============================================================================
+  api-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    container_name: autonomous-api-test
+    environment:
+      NODE_ENV: staging
+      PORT: 3000
+      APP_NAME: autonomous-api-test
+      APP_URL: http://localhost:${TEST_API_PORT:-3001}
+      DATABASE_URL: postgresql://${TEST_DB_USER:-autonomous_test}:${TEST_DB_PASSWORD:-autonomous_test_pass_2026}@postgres-test:5432/${TEST_DB_NAME:-autonomous_test_db}?schema=public
+      REDIS_URL: redis://:${TEST_REDIS_PASSWORD:-redis_test_pass_2026}@redis-test:6379/0
+      REDIS_KEY_PREFIX: "autonomous_test:"
+      JWT_SECRET: ${TEST_JWT_SECRET:-autonomous_test_super_secret_jwt_key_at_least_32_chars_2026}
+      JWT_ACCESS_EXPIRATION: 30m
+      JWT_REFRESH_EXPIRATION: 7d
+      API_ACCESS_GUARD_ENABLED: "true"
+      API_ACCESS_TOKEN: ${TEST_API_ACCESS_TOKEN:-aut_test_token_0123456789abcdef0123456789abcdef0123456789abcdef}
+      CORS_ALLOW_ALL: "true"
+      CORS_ORIGIN: "*"
+      SWAGGER_ENABLED: "true"
+      SWAGGER_PATH: api/docs
+      THROTTLE_TTL: 60
+      THROTTLE_LIMIT: ${TEST_THROTTLE_LIMIT:-10000}
+      LOG_LEVEL: info
+      LOG_FORMAT: json
+      OMBALA_BASE_URL: https://api.useombala.ao
+      OMBALA_API_TOKEN: ${OMBALA_API_TOKEN:-test_ombala_token}
+      OMBALA_FROM: ${OMBALA_FROM:-900000000}
+      BREVO_API_URL: https://api.brevo.com/v3/smtp/email
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_SENDER_EMAIL: ${BREVO_SENDER_EMAIL:-noreply@autonomous.ao}
+      BREVO_SENDER_NAME: Autonomous Test
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      GPAY_API_URL: https://paypay-gateway.gpaygo.com/
+      GPAY_API_KEY: ${GPAY_API_KEY:-}
+      GPAY_WEBHOOK_SECRET_KEY: ${GPAY_WEBHOOK_SECRET_KEY:-test_gpay_webhook_secret}
+      ALERT_ERROR_RATE_THRESHOLD_PCT: 5
+      ALERT_LATENCY_P95_THRESHOLD_MS: 500
+      ALERT_QUEUE_BACKLOG_THRESHOLD: 50
+      ALERT_QUEUE_MAX_WAIT_MS: 60000
+      ALERT_QUEUE_FAILED_THRESHOLD: 10
+      RUN_MIGRATIONS: "true"
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+    ports:
+      - "${TEST_API_PORT:-3001}:3000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - autonomous-test-net
+
+  # ============================================================================
+  # 4. Prometheus (Scraping de Métricas & Regras de Alerta Reais)
+  # ============================================================================
+  prometheus-test:
+    image: prom/prometheus:v3.2.1
+    container_name: autonomous-prometheus-test
+    volumes:
+      - ./docker/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docker/observability/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+    ports:
+      - "${TEST_PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      api-test:
+        condition: service_healthy
+    networks:
+      - autonomous-test-net
+
+  # ============================================================================
+  # 5. Grafana (Dashboard em Tempo Real Pré-Provisionado)
+  # ============================================================================
+  grafana-test:
+    image: grafana/grafana:11.5.2
+    container_name: autonomous-grafana-test
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-autonomous2026}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./docker/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${TEST_GRAFANA_PORT:-3005}:3000"
+    depends_on:
+      - prometheus-test
+    networks:
+      - autonomous-test-net
+
+  # ============================================================================
+  # 6. k6 Load Test Runner (Perfil "load": teste real de picos contra api-test)
+  # ============================================================================
+  k6-load:
+    image: grafana/k6:0.57.0
+    container_name: autonomous-k6-load
+    profiles: ["load"]
+    environment:
+      BASE_URL: http://api-test:3000
+      API_ACCESS_TOKEN: ${TEST_API_ACCESS_TOKEN:-aut_test_token_0123456789abcdef0123456789abcdef0123456789abcdef}
+      JWT_TOKEN: ${TEST_JWT_TOKEN:-}
+    volumes:
+      - ./test/load:/scripts:ro
+    command: ["run", "/scripts/k6-peak-scenario.js"]
+    depends_on:
+      api-test:
+        condition: service_healthy
+    networks:
+      - autonomous-test-net
+
+  # ============================================================================
+  # 7. Backup & DR Test Runner (Perfil "dr": testa pg_dump + SHA-256 + pg_restore)
+  # ============================================================================
+  backup-runner:
+    image: postgres:18-alpine
+    container_name: autonomous-backup-runner
+    profiles: ["dr"]
+    environment:
+      DATABASE_URL: postgresql://${TEST_DB_USER:-autonomous_test}:${TEST_DB_PASSWORD:-autonomous_test_pass_2026}@postgres-test:5432/${TEST_DB_NAME:-autonomous_test_db}?schema=public
+      BACKUP_DIR: /backups/postgres
+      BACKUP_RETENTION_DAYS: "7"
+    volumes:
+      - ./scripts/dr:/scripts/dr:ro
+      - ./backups:/backups
+    entrypoint:
+      [
+        "sh",
+        "-c",
+        "apk add --no-cache bash openssl >/dev/null && bash /scripts/dr/backup-postgres.sh && bash /scripts/dr/verify-backup.sh",
+      ]
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+    networks:
+      - autonomous-test-net
+
+networks:
+  autonomous-test-net:
+    driver: bridge

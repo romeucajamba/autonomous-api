@@ -74,10 +74,41 @@ jobs:
           path: coverage/
           if-no-files-found: ignore
 
+  security-audit:
+    name: Security & Dependency Audit (pnpm audit / Secrets / Snyk)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Audit production dependencies (high & critical)
+        run: pnpm audit --prod --audit-level=high
+
+      - name: Run automated SAST security scan (SQLi, raw queries, DTO coverage, secrets)
+        run: pnpm run security:sast
+
+      - name: Run Snyk vulnerability scan (when SNYK_TOKEN is configured)
+        if: ${{ secrets.SNYK_TOKEN != '' }}
+        uses: snyk/actions/node@master
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          args: --severity-threshold=high
+
   docker-verify:
     name: Docker Image Build Check
     runs-on: ubuntu-latest
-    needs: lint-test-build
+    needs: [lint-test-build, security-audit]
 
     steps:
       - name: Checkout repository

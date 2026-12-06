@@ -1,89 +1,51 @@
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import {
   QUEUE_NAMES,
-  PaymentReconciliationJobPayload,
+  type PaymentReconciliationJobPayload,
 } from '../../infra/queues/queues.constants.js';
-import { PrismaService } from '../../infra/prisma/prisma.service.js';
-import { AuditService } from '../audit/audit.service.js';
+import { ReconciliationService } from '../finance/reconciliation.service.js';
 
 @Processor(QUEUE_NAMES.PAYMENT_RECONCILIATION, { concurrency: 1 })
 export class PaymentReconciliationWorker extends WorkerHost {
   private readonly logger = new Logger(PaymentReconciliationWorker.name);
 
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly auditService: AuditService,
+    @Optional() private readonly reconciliationService?: ReconciliationService,
   ) {
     super();
   }
 
   async process(job: Job<PaymentReconciliationJobPayload>) {
     const lookbackHours = job.data?.lookbackHours || 24;
-    const since = new Date(Date.now() - lookbackHours * 60 * 60 * 1000);
+    const triggeredBy = job.data?.triggeredBy || 'scheduler';
 
     this.logger.log(
-      `[WORKER_RECONCILIATION] Iniciando reconciliação (job: ${job.id}, janela: últimas ${lookbackHours}h)`,
+      `[WORKER_RECONCILIATION] Iniciando ciclo completo de reconciliação (job: ${job.id}, janela: últimas ${lookbackHours}h, origem: ${triggeredBy})`,
     );
 
-    const payments = await this.prisma.payment.findMany({
-      where: {
-        createdAt: { gte: since },
-        status: 'succeeded',
-      },
-      include: {
-        request: {
-          select: { id: true, status: true, escrowStatus: true, paymentStatus: true },
-        },
-      },
-    });
-
-    const issues: Array<{ paymentId: string; requestId: string | null; reason: string }> = [];
-
-    for (const p of payments) {
-      if (p.platformNet !== null && p.providerNet !== null) {
-        if (p.platformNet + p.providerNet !== p.amount) {
-          issues.push({
-            paymentId: p.id,
-            requestId: p.requestId,
-            reason: `Split mismatch: platformNet(${p.platformNet}) + providerNet(${p.providerNet}) !== amount(${p.amount})`,
-          });
-        }
-      }
-
-      if (p.request && p.request.escrowStatus !== p.escrowStatus) {
-        issues.push({
-          paymentId: p.id,
-          requestId: p.requestId,
-          reason: `Escrow mismatch: payment(${p.escrowStatus}) !== request(${p.request.escrowStatus})`,
-        });
-      }
+    if (!this.reconciliationService) {
+      this.logger.warn('[WORKER_RECONCILIATION] ReconciliationService não disponível.');
+      return { checkedCount: 0, issuesCount: 0 };
     }
 
-    await this.auditService.log({
-      action: 'FINANCE_RECONCILIATION_COMPLETED',
-      entity: 'Payment',
-      details: {
-        jobId: job.id,
-        triggeredBy: job.data?.triggeredBy || 'scheduler',
-        checkedCount: payments.length,
-        issuesCount: issues.length,
-        issues: issues.slice(0, 20),
-      },
-    });
+    const result = await this.reconciliationService.runReconciliation(
+      { scope: 'full', lookbackHours },
+      triggeredBy,
+    );
 
-    if (issues.length > 0) {
-      this.logger.warn(
-        `[WORKER_RECONCILIATION] Concluída com ${issues.length} divergência(s) em ${payments.length} pagamentos.`,
-      );
-    } else {
-      this.logger.log(
-        `[WORKER_RECONCILIATION] Concluída sem divergências (${payments.length} pagamentos auditados).`,
-      );
-    }
+    this.logger.log(
+      `[WORKER_RECONCILIATION] Ciclo ${result.run.id} concluído (${result.run.status}) | pagamentos=${result.run.paymentsChecked}, carteiras=${result.run.walletsChecked}, webhooks=${result.run.webhooksReprocessed}, discrepâncias=${result.run.discrepanciesFound}`,
+    );
 
-    return { checkedCount: payments.length, issuesCount: issues.length };
+    return {
+      runId: result.run.id,
+      checkedCount: result.run.paymentsChecked,
+      walletsChecked: result.run.walletsChecked,
+      webhooksReprocessed: result.run.webhooksReprocessed,
+      issuesCount: result.run.discrepanciesFound,
+    };
   }
 
   @OnWorkerEvent('failed')

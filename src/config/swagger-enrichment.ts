@@ -36,7 +36,9 @@ function resolveSuccessSchema(routePath: string, method: string): SwaggerSchemaO
   const m = method.toLowerCase();
 
   // --- Saúde do Sistema ---
-  if (routePath === '/') return ref('ApiInfoResponse');
+  if (routePath === '/' || routePath === '/info' || routePath === '/v2/info') {
+    return ref('ApiInfoResponse');
+  }
   if (routePath === '/api/health/live') return ref('LivenessResponse');
   if (routePath === '/api/health/ready' || routePath === '/api/health') {
     return ref('ReadinessResponse');
@@ -373,6 +375,18 @@ function resolveSuccessSchema(routePath: string, method: string): SwaggerSchemaO
   if (routePath === '/finance/dashboard/realtime') return ref('FinanceRealtimeDashboardResponse');
   if (routePath === '/finance/summary') return ref('FinanceSummaryResponse');
   if (routePath === '/finance/reconciliation') return ref('FinanceReconciliationResponse');
+  if (routePath === '/finance/reconciliation/report') {
+    return ref('ReconciliationExecutiveReportResponse');
+  }
+  if (routePath === '/finance/reconciliation/run' && m === 'post') {
+    return ref('ReconciliationRunResponse');
+  }
+  if (routePath === '/finance/reconciliation/discrepancies/{id}/adjust' && m === 'post') {
+    return ref('ReconciliationAdjustmentResultResponse');
+  }
+  if (routePath === '/finance/reconciliation/webhooks/replay' && m === 'post') {
+    return ref('WebhookReplayResponse');
+  }
   if (routePath.startsWith('/finance')) {
     return {
       type: 'object',
@@ -382,6 +396,32 @@ function resolveSuccessSchema(routePath: string, method: string): SwaggerSchemaO
         summary: { type: 'object', additionalProperties: true },
       },
     };
+  }
+
+  // --- Observabilidade & Infra-estrutura ---
+  if (routePath === '/health/dependencies' && m === 'get') {
+    return ref('TerminusHealthResponse');
+  }
+  if (routePath === '/observability/metrics' && m === 'get') {
+    return ref('ObservabilityMetricsResponse');
+  }
+  if (routePath === '/observability/dashboard' && m === 'get') {
+    return ref('ApplicationDashboardResponse');
+  }
+  if (routePath === '/observability/profiling' && m === 'get') {
+    return ref('ProfilingReportResponse');
+  }
+  if (routePath === '/observability/business-metrics' && m === 'get') {
+    return ref('BusinessMetricsResponse');
+  }
+  if (routePath === '/observability/queues' && m === 'get') {
+    return ref('QueuesHealthResponse');
+  }
+  if (routePath === '/observability/queues/{queueName}/retry-failed' && m === 'post') {
+    return ref('QueueRetryResponse');
+  }
+  if (routePath.startsWith('/observability/alerts')) {
+    return ref('AlertsReportResponse');
   }
 
   // --- Ficheiros & Media (Cloudinary) ---
@@ -437,6 +477,12 @@ function resolveSuccessSchema(routePath: string, method: string): SwaggerSchemaO
         meta: ref('PaginationMeta'),
       },
     };
+  }
+  if (routePath === '/security/secrets/rotation-status') {
+    return ref('SecretsRotationStatusResponse');
+  }
+  if (routePath === '/security/secrets/generate-candidate') {
+    return ref('SecretCandidateResponse');
   }
   if (routePath.startsWith('/security/admin/')) {
     return {
@@ -582,6 +628,24 @@ export function enrichOpenApiDocument(document: OpenAPIObject): OpenAPIObject {
             'text/csv': { schema: { type: 'string', format: 'binary' } },
             'application/vnd.ms-excel': { schema: { type: 'string', format: 'binary' } },
             'application/pdf': { schema: { type: 'string', format: 'binary' } },
+          },
+        };
+      } else if (
+        (routePath === '/observability/metrics/prometheus' || routePath === '/metrics') &&
+        method === 'get'
+      ) {
+        responses[primarySuccessStatus] = {
+          description:
+            responses[primarySuccessStatus]?.description ||
+            'Métricas em formato textual Prometheus 0.0.4 (OpenMetrics).',
+          content: {
+            'text/plain': {
+              schema: {
+                type: 'string',
+                example:
+                  '# HELP autonomous_http_requests_total Total de requisições HTTP processadas\n# TYPE autonomous_http_requests_total counter\nautonomous_http_requests_total{status_class="2xx"} 120\n',
+              },
+            },
           },
         };
       } else {

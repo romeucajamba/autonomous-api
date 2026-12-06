@@ -6,6 +6,8 @@ import {
   Body,
   Param,
   Query,
+  Headers,
+  Optional,
   UseGuards,
   Ip,
   HttpCode,
@@ -16,10 +18,12 @@ import {
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
+  ApiHeader,
   ApiParam,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { WithdrawalsService } from './withdrawals.service.js';
+import { IdempotencyService } from '../finance/idempotency.service.js';
 import { CreateWithdrawalDto } from './dto/create-withdrawal.dto.js';
 import { ProcessWithdrawalDto } from './dto/process-withdrawal.dto.js';
 import { QueryWithdrawalsDto } from './dto/query-withdrawals.dto.js';
@@ -35,7 +39,10 @@ import type { JwtPayload } from '../../common/types/jwt-payload.type.js';
 @UseGuards(JwtAuthGuard)
 @Controller('withdrawals')
 export class WithdrawalsController {
-  constructor(private readonly withdrawalsService: WithdrawalsService) {}
+  constructor(
+    private readonly withdrawalsService: WithdrawalsService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
+  ) {}
 
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Post()
@@ -47,12 +54,30 @@ export class WithdrawalsController {
     description:
       'Valida o saldo libertado disponível do prestador e regista pedido de transferência via FlexPay ou Banco.',
   })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Chave única (8-128 chars) para garantir idempotência e evitar saques duplicados',
+  })
   @ApiResponse({ status: 201, description: 'Pedido de saque criado com sucesso.' })
   async requestWithdrawal(
     @Body() dto: CreateWithdrawalDto,
     @CurrentUser() user: JwtPayload,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Ip() ip: string,
   ) {
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          idempotencyKey,
+          scope: 'withdrawal_create',
+          userId: user.sub,
+          payload: dto,
+          statusCode: HttpStatus.CREATED,
+        },
+        () => this.withdrawalsService.requestWithdrawal(dto, user, ip),
+      );
+    }
     return this.withdrawalsService.requestWithdrawal(dto, user, ip);
   }
 

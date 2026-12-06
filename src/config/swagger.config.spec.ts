@@ -7,6 +7,8 @@ import { buildSwaggerConfig, SWAGGER_TAGS } from './swagger.config.js';
 import { enrichOpenApiDocument } from './swagger-enrichment.js';
 import { AppController } from '../bootstrap/app.controller.js';
 import { FilesController } from '../infra/upload/files.controller.js';
+import { ObservabilityController } from '../infra/observability/observability.controller.js';
+import { PrometheusAndTerminusController } from '../infra/observability/prometheus-terminus.controller.js';
 import { AdminProvidersController } from '../modules/admin/admin-providers.controller.js';
 import { AdminUsersController } from '../modules/admin/admin-users.controller.js';
 import { AuthController } from '../modules/auth/auth.controller.js';
@@ -75,10 +77,12 @@ describe('Swagger / OpenAPI Configuration', () => {
     expect(missingTags).toEqual([]);
   });
 
-  it('deve expor no documento OpenAPI gerado as rotas de todos os 22 controllers da API', async () => {
+  it('deve expor no documento OpenAPI gerado as rotas de todos os 24 controllers da API', async () => {
     const allControllers = [
       AppController,
       FilesController,
+      ObservabilityController,
+      PrometheusAndTerminusController,
       AdminProvidersController,
       AdminUsersController,
       AuthController,
@@ -201,12 +205,25 @@ describe('Swagger / OpenAPI Configuration', () => {
     expect(paths).toContain('/disputes');
     expect(paths).toContain('/notifications');
     expect(paths).toContain('/finance/dashboard/realtime');
+    expect(paths).toContain('/finance/reconciliation/report');
+    expect(paths).toContain('/finance/reconciliation/run');
+    expect(paths).toContain('/finance/reconciliation/discrepancies');
+    expect(paths).toContain('/finance/reconciliation/webhooks/replay');
     expect(paths).toContain('/security/privacy/policy');
     expect(paths).toContain('/files/image');
     expect(paths).toContain('/files/document');
     expect(paths).toContain('/files/info');
     expect(paths).toContain('/files/replace');
     expect(paths).toContain('/files');
+    expect(paths).toContain('/metrics');
+    expect(paths).toContain('/health/dependencies');
+    expect(paths).toContain('/observability/metrics');
+    expect(paths).toContain('/observability/metrics/prometheus');
+    expect(paths).toContain('/observability/dashboard');
+    expect(paths).toContain('/observability/profiling');
+    expect(paths).toContain('/observability/business-metrics');
+    expect(paths).toContain('/observability/queues');
+    expect(paths).toContain('/observability/alerts');
     expect(paths.length).toBeGreaterThan(150);
 
     await app.close();

@@ -1,0 +1,65 @@
+groups:
+  - name: autonomous_api_alerts
+    rules:
+      - alert: AutonomousHighErrorRate
+        expr: autonomous_http_error_rate_pct > 5
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Taxa de erros HTTP 5xx acima de 5% na Autonomous API"
+          description: "A taxa de erros atual é {{ $value }}%."
+
+      - alert: AutonomousHighLatencyP95
+        expr: autonomous_http_latency_ms{quantile="0.95"} > 1000
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latência HTTP p95 acima de 1000ms"
+          description: "Latência p95 atual: {{ $value }}ms."
+
+      - alert: AutonomousQueueBacklogHigh
+        expr: autonomous_queue_jobs{state="waiting"} > 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fila BullMQ atrasada com backlog elevado"
+          description: "Fila {{ $labels.queue }} possui {{ $value }} jobs em espera."
+
+      - alert: AutonomousQueueFailuresHigh
+        expr: autonomous_queue_jobs{state="failed"} > 10
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Jobs falhados elevados na fila BullMQ"
+          description: "Fila {{ $labels.queue }} acumula {{ $value }} jobs falhados."
+
+      - alert: AutonomousLowCompletionRate
+        expr: autonomous_business_completion_rate_24h_pct < 70
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Taxa de conclusão de serviços abaixo de 70% nas últimas 24h"
+          description: "Taxa atual: {{ $value }}%."
+
+      - alert: AutonomousPrismaSlowQueriesHigh
+        expr: autonomous_prisma_query_latency_ms{quantile="0.95"} > 200
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latência p95 de queries Prisma acima de 200ms"
+          description: "Latência p95 atual no PostgreSQL: {{ $value }}ms."
+
+      - alert: AutonomousCriticalEndpointDegraded
+        expr: autonomous_profiling_critical_p95_ms{group=~"payments|matching"} > 1000
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Degradação no endpoint crítico {{ $labels.group }}"
+          description: "p95 atual em {{ $labels.group }}: {{ $value }}ms."

@@ -149,19 +149,39 @@ export const SWAGGER_COMPONENT_SCHEMAS: Record<string, SwaggerSchemaObject> = {
     },
   }),
 
-  RateLimitErrorResponse: errorEnvelope({
-    statusCode: 429,
-    code: 'RATE_LIMIT_EXCEEDED',
-    error: 'TooManyRequests',
-    pathExample: '/requests/auto-match',
+  RateLimitErrorResponse: {
+    type: 'object',
     description:
-      'Limite de requisições por janela (Throttler) atingido ou bloqueio temporário antifraude (ex.: excesso de pedidos ou cancelamentos abusivos).',
-    messageSchema: {
-      type: 'string',
-      example:
-        'Demasiadas tentativas num curto intervalo de tempo. Por favor, aguarde um momento antes de tentar novamente.',
+      'Limite de requisições por janela (Throttler distribuído via Redis por IP, utilizador autenticado e tipo de cliente) atingido. Inclui cabeçalhos `Retry-After` e `X-RateLimit-*`.',
+    properties: {
+      success: { type: 'boolean', example: false },
+      statusCode: { type: 'integer', example: 429 },
+      code: { type: 'string', example: 'RATE_LIMIT_EXCEEDED' },
+      error: { type: 'string', example: 'TooManyRequests' },
+      message: {
+        type: 'string',
+        example:
+          'Demasiadas requisições (5 permitidas por janela para perfil "public"). Tente novamente em 60 segundos.',
+      },
+      details: {
+        type: 'object',
+        properties: {
+          retryAfterSeconds: { type: 'integer', example: 60 },
+          limit: { type: 'integer', example: 5 },
+          resetAt: { type: 'string', format: 'date-time' },
+          clientTier: {
+            type: 'string',
+            enum: ['partner', 'mobile', 'web', 'public'],
+            example: 'mobile',
+          },
+          scope: { type: 'string', enum: ['ip', 'user', 'ip+user'], example: 'user' },
+        },
+      },
+      requestId: { type: 'string', format: 'uuid' },
+      timestamp: { type: 'string', format: 'date-time' },
+      path: { type: 'string', example: '/auth/login' },
     },
-  }),
+  },
 
   InternalServerErrorResponse: errorEnvelope({
     statusCode: 500,
@@ -1145,6 +1165,396 @@ export const SWAGGER_COMPONENT_SCHEMAS: Record<string, SwaggerSchemaObject> = {
         enum: ['image', 'raw', 'video'],
         example: 'image',
       },
+    },
+  },
+
+  ObservabilityMetricsResponse: {
+    type: 'object',
+    properties: {
+      runtime: {
+        type: 'object',
+        properties: {
+          startedAt: { type: 'string', format: 'date-time' },
+          uptimeSeconds: { type: 'integer', example: 3600 },
+          http: {
+            type: 'object',
+            properties: {
+              totalRequests: { type: 'integer', example: 4250 },
+              status2xx: { type: 'integer', example: 4120 },
+              status3xx: { type: 'integer', example: 10 },
+              status4xx: { type: 'integer', example: 115 },
+              status5xx: { type: 'integer', example: 5 },
+              errorRatePct: { type: 'number', example: 0.12 },
+              latencyMs: {
+                type: 'object',
+                properties: {
+                  avg: { type: 'number', example: 42.5 },
+                  p50: { type: 'number', example: 31.2 },
+                  p95: { type: 'number', example: 148.6 },
+                  p99: { type: 'number', example: 295.1 },
+                  max: { type: 'number', example: 612.0 },
+                },
+              },
+              slowestRoutes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              topErrorRoutes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            },
+          },
+          process: {
+            type: 'object',
+            properties: {
+              rssMb: { type: 'number', example: 142.8 },
+              heapUsedMb: { type: 'number', example: 84.3 },
+              heapTotalMb: { type: 'number', example: 112.0 },
+              eventLoopLagP95Ms: { type: 'number', example: 2.1 },
+              eventLoopLagMaxMs: { type: 'number', example: 14.5 },
+            },
+          },
+        },
+      },
+      queues: { $ref: '#/components/schemas/QueuesHealthResponse' },
+    },
+  },
+
+  BusinessMetricsResponse: {
+    type: 'object',
+    properties: {
+      generatedAt: { type: 'string', format: 'date-time' },
+      cached: { type: 'boolean', example: false },
+      requestsPerHour: {
+        type: 'object',
+        properties: {
+          last1h: { type: 'integer', example: 48 },
+          avgPerHour24h: { type: 'number', example: 34.5 },
+          totalLast24h: { type: 'integer', example: 828 },
+          hourlySeries24h: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                hour: { type: 'string', format: 'date-time' },
+                count: { type: 'integer', example: 36 },
+              },
+            },
+          },
+        },
+      },
+      completionRate: {
+        type: 'object',
+        properties: {
+          last24hPct: { type: 'number', example: 88.5 },
+          last7dPct: { type: 'number', example: 86.2 },
+          last30dPct: { type: 'number', example: 85.9 },
+          cancellationRate24hPct: { type: 'number', example: 8.1 },
+          cancellationRate30dPct: { type: 'number', example: 9.4 },
+        },
+      },
+      activePipeline: {
+        type: 'object',
+        properties: {
+          pending: { type: 'integer', example: 14 },
+          quoted: { type: 'integer', example: 6 },
+          accepted: { type: 'integer', example: 22 },
+          completed24h: { type: 'integer', example: 610 },
+          cancelled24h: { type: 'integer', example: 45 },
+          avgAcceptanceMinutes24h: { type: 'number', example: 4.8 },
+        },
+      },
+      payments: {
+        type: 'object',
+        properties: {
+          succeeded24h: { type: 'integer', example: 590 },
+          failed24h: { type: 'integer', example: 12 },
+          pendingNow: { type: 'integer', example: 9 },
+          successRate24hPct: { type: 'number', example: 98.01 },
+          gmv24hAoa: { type: 'number', example: 11210000 },
+          volumePerHourAoa: { type: 'number', example: 467083.33 },
+        },
+      },
+      supplyAndHealth: {
+        type: 'object',
+        properties: {
+          availableProvidersNow: { type: 'integer', example: 134 },
+          openDisputesCount: { type: 'integer', example: 2 },
+        },
+      },
+    },
+  },
+
+  QueuesHealthResponse: {
+    type: 'object',
+    properties: {
+      status: { type: 'string', enum: ['up', 'down'], example: 'up' },
+      hasDelayedQueues: { type: 'boolean', example: false },
+      totals: {
+        type: 'object',
+        properties: {
+          waiting: { type: 'integer', example: 2 },
+          active: { type: 'integer', example: 1 },
+          failed: { type: 'integer', example: 0 },
+          delayed: { type: 'integer', example: 3 },
+          backlog: { type: 'integer', example: 5 },
+        },
+      },
+      queues: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            name: {
+              type: 'string',
+              enum: ['notifications', 'payments', 'matching', 'payment-reconciliation'],
+            },
+            waiting: { type: 'integer', example: 0 },
+            active: { type: 'integer', example: 0 },
+            completed: { type: 'integer', example: 120 },
+            failed: { type: 'integer', example: 0 },
+            delayed: { type: 'integer', example: 1 },
+            paused: { type: 'integer', example: 0 },
+            backlog: { type: 'integer', example: 1 },
+            oldestWaitingAgeMs: { type: 'integer', example: 0 },
+            delayedAlert: { type: 'boolean', example: false },
+          },
+        },
+      },
+    },
+  },
+
+  QueueRetryResponse: {
+    type: 'object',
+    properties: {
+      message: { type: 'string', example: '3 job(s) falhado(s) reenfileirado(s) na fila "payments".' },
+      queue: {
+        type: 'string',
+        enum: ['notifications', 'payments', 'matching', 'payment-reconciliation'],
+        example: 'payments',
+      },
+      retried: { type: 'integer', example: 3 },
+    },
+  },
+
+  AlertsReportResponse: {
+    type: 'object',
+    properties: {
+      evaluatedAt: { type: 'string', format: 'date-time' },
+      status: { type: 'string', enum: ['ok', 'warning', 'critical'], example: 'ok' },
+      activeAlerts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            code: { type: 'string', example: 'HIGH_LATENCY_P95' },
+            severity: { type: 'string', enum: ['warning', 'critical'] },
+            title: { type: 'string' },
+            message: { type: 'string' },
+            metricValue: { type: 'number' },
+            threshold: { type: 'number' },
+            queueName: { type: 'string', nullable: true },
+            triggeredAt: { type: 'string', format: 'date-time' },
+          },
+        },
+      },
+      recentHistory: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      thresholds: {
+        type: 'object',
+        properties: {
+          errorRatePct: { type: 'number', example: 5 },
+          latencyP95Ms: { type: 'number', example: 1000 },
+          queueBacklog: { type: 'integer', example: 50 },
+          queueMaxWaitMs: { type: 'integer', example: 60000 },
+          queueFailed: { type: 'integer', example: 10 },
+          memoryRssMb: { type: 'integer', example: 1024 },
+        },
+      },
+    },
+  },
+
+  ApplicationDashboardResponse: {
+    type: 'object',
+    properties: {
+      generatedAt: { type: 'string', format: 'date-time' },
+      throughput: {
+        type: 'object',
+        properties: {
+          rpsLast60s: { type: 'number', example: 42.5 },
+          requestsLast60s: { type: 'integer', example: 2550 },
+          avgRpsSinceStart: { type: 'number', example: 18.2 },
+        },
+      },
+      errorRatePct: { type: 'number', example: 0.15 },
+      latencyMs: { type: 'object', additionalProperties: true },
+      routes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      slowestRoutes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      topErrorRoutes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      prisma: { type: 'object', additionalProperties: true },
+      process: { type: 'object', additionalProperties: true },
+      queues: { $ref: '#/components/schemas/QueuesHealthResponse' },
+      alerts: { type: 'object', additionalProperties: true },
+      businessSummary: { type: 'object', additionalProperties: true },
+    },
+  },
+
+  ProfilingReportResponse: {
+    type: 'object',
+    properties: {
+      generatedAt: { type: 'string', format: 'date-time' },
+      groups: {
+        type: 'object',
+        properties: {
+          payments: { type: 'object', additionalProperties: true },
+          matching: { type: 'object', additionalProperties: true },
+          payouts: { type: 'object', additionalProperties: true },
+        },
+      },
+      recentSlowestTraces: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            group: { type: 'string', enum: ['payments', 'matching', 'payouts'] },
+            route: { type: 'string', example: 'POST /payments' },
+            statusCode: { type: 'integer', example: 201 },
+            totalMs: { type: 'number', example: 320.4 },
+            dbMs: { type: 'number', example: 45.2 },
+            dbQueries: { type: 'integer', example: 4 },
+            appAndExternalMs: { type: 'number', example: 275.2 },
+            dbSharePct: { type: 'number', example: 14.11 },
+            bottleneck: { type: 'string', enum: ['database', 'external_io_or_cpu', 'balanced'] },
+            requestId: { type: 'string' },
+            tenantId: { type: 'string' },
+            traceId: { type: 'string', nullable: true },
+          },
+        },
+      },
+    },
+  },
+
+  TerminusHealthResponse: {
+    type: 'object',
+    properties: {
+      status: { type: 'string', enum: ['ok', 'error', 'shutting_down'], example: 'ok' },
+      info: { type: 'object', additionalProperties: true },
+      error: { type: 'object', additionalProperties: true },
+      details: {
+        type: 'object',
+        properties: {
+          database: { type: 'object', additionalProperties: true },
+          redis: { type: 'object', additionalProperties: true },
+          queues: { type: 'object', additionalProperties: true },
+          external_gateways: { type: 'object', additionalProperties: true },
+          memory_heap: { type: 'object', additionalProperties: true },
+          memory_rss: { type: 'object', additionalProperties: true },
+        },
+      },
+    },
+  },
+
+  SecretsRotationStatusResponse: {
+    type: 'object',
+    properties: {
+      evaluatedAt: { type: 'string', format: 'date-time' },
+      policyMaxAgeDays: { type: 'integer', example: 90 },
+      secretFilesSupported: { type: 'boolean', example: true },
+      anyRotationDue: { type: 'boolean', example: false },
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', example: 'JWT_SECRET' },
+            configured: { type: 'boolean', example: true },
+            dualKeyGraceActive: { type: 'boolean', example: false },
+            rotatedAt: { type: 'string', format: 'date-time', nullable: true },
+            ageDays: { type: 'integer', nullable: true, example: 12 },
+            maxAgeDays: { type: 'integer', example: 90 },
+            rotationDue: { type: 'boolean', example: false },
+          },
+        },
+      },
+      zeroDowntimeProcedure: { type: 'array', items: { type: 'string' } },
+    },
+  },
+
+  SecretCandidateResponse: {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['jwt', 'api_access_token', 'webhook_secret', 'encryption_key'] },
+      targetEnvVar: { type: 'string', example: 'JWT_SECRET' },
+      previousEnvVar: { type: 'string', example: 'JWT_SECRET_PREVIOUS' },
+      rotatedAt: { type: 'string', format: 'date-time' },
+      candidate: { type: 'string', example: 'aut_jwt_...' },
+      warning: { type: 'string' },
+    },
+  },
+
+  ReconciliationRunResponse: {
+    type: 'object',
+    properties: {
+      run: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          triggeredBy: { type: 'string', example: 'scheduler' },
+          scope: { type: 'string', enum: ['full', 'gateway', 'wallets', 'webhooks'] },
+          status: {
+            type: 'string',
+            enum: ['running', 'completed', 'completed_with_discrepancies', 'failed'],
+          },
+          paymentsChecked: { type: 'integer', example: 120 },
+          gatewayMatched: { type: 'integer', example: 118 },
+          walletsChecked: { type: 'integer', example: 45 },
+          webhooksReprocessed: { type: 'integer', example: 2 },
+          discrepanciesFound: { type: 'integer', example: 2 },
+          totalDiscrepancyAmount: { type: 'integer', example: 15000 },
+          startedAt: { type: 'string', format: 'date-time' },
+          completedAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      discrepancies: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    },
+  },
+
+  ReconciliationExecutiveReportResponse: {
+    type: 'object',
+    properties: {
+      generatedAt: { type: 'string', format: 'date-time' },
+      currency: { type: 'string', example: 'AOA' },
+      overview: {
+        type: 'object',
+        properties: {
+          openDiscrepanciesCount: { type: 'integer', example: 2 },
+          openExposureAoa: { type: 'integer', example: 15000 },
+          totalAdjustmentsRecorded: { type: 'integer', example: 4 },
+          recentAdjustmentsNetDeltaAoa: { type: 'integer', example: 5000 },
+          discrepanciesByStatus: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          openByCategory: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          webhooks: { type: 'object', additionalProperties: { type: 'integer' } },
+        },
+      },
+      recentRuns: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      openDiscrepancies: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      adjustmentHistory: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    },
+  },
+
+  ReconciliationAdjustmentResultResponse: {
+    type: 'object',
+    properties: {
+      message: {
+        type: 'string',
+        example: 'Ajuste de reconciliação aplicado e registado na trilha de auditoria com sucesso.',
+      },
+      adjustment: { type: 'object', additionalProperties: true },
+      discrepancy: { type: 'object', additionalProperties: true },
+    },
+  },
+
+  WebhookReplayResponse: {
+    type: 'object',
+    properties: {
+      checked: { type: 'integer', example: 3 },
+      replayed: { type: 'integer', example: 3 },
+      failed: { type: 'integer', example: 0 },
+      results: { type: 'array', items: { type: 'object', additionalProperties: true } },
     },
   },
 

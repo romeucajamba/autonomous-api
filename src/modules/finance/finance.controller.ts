@@ -1,12 +1,39 @@
-import { Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Ip,
+  Param,
+  Post,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import type { Response } from 'express';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import { FinanceService } from './finance.service.js';
+import { ReconciliationService } from './reconciliation.service.js';
 import { QueryFinanceReportDto } from './dto/query-finance-report.dto.js';
+import {
+  ApplyReconciliationAdjustmentDto,
+  QueryDiscrepanciesDto,
+  QueryWebhookEventsDto,
+  ReplayWebhooksDto,
+  TriggerReconciliationRunDto,
+} from './dto/reconciliation.dto.js';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/rbac.guard.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator.js';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { Permission } from '../../common/types/permission.enum.js';
 import { Role } from '../../generated/prisma/client.js';
 
@@ -17,7 +44,10 @@ import { Role } from '../../generated/prisma/client.js';
 @Roles(Role.ADMIN, Role.FINANCIAL)
 @RequirePermission(Permission.VIEW_FINANCE)
 export class FinanceController {
-  constructor(private readonly financeService: FinanceService) {}
+  constructor(
+    private readonly financeService: FinanceService,
+    private readonly reconciliationService: ReconciliationService,
+  ) {}
 
   @Get('dashboard/realtime')
   @ApiOperation({
@@ -81,6 +111,84 @@ export class FinanceController {
   })
   async getReconciliation(@Query() query: QueryFinanceReportDto) {
     return this.financeService.getReconciliation(query);
+  }
+
+  // --- Secção 26: Reconciliação Avançada, Discrepâncias, Webhooks & Histórico de Ajustes ---
+
+  @Get('reconciliation/report')
+  @ApiOperation({
+    summary: 'Relatório executivo de reconciliação para a equipa financeira (com histórico de ajustes)',
+    description:
+      'Consolida execuções periódicas, discrepâncias abertas/resolvidas, exposição financeira em AOA, saúde das carteiras, estatísticas de webhooks e histórico completo de ajustes auditados.',
+  })
+  @ApiQuery({ name: 'limit', required: false, type: Number, description: 'Limite de registos recentes (padrão: 20)' })
+  async getReconciliationReport(@Query('limit') limit?: string) {
+    return this.reconciliationService.getFinanceReconciliationReport(
+      limit ? Number(limit) : 20,
+    );
+  }
+
+  @Post('reconciliation/run')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Executar ciclo de reconciliação (Gateway GpayGo, saldos de carteiras e webhooks)',
+    description:
+      'Cruza transações internas com extrato do gateway GpayGo, valida soma algébrica/continuidade de movimentos vs saldo de todas as carteiras e reprocessa webhooks perdidos/falhados.',
+  })
+  async triggerReconciliationRun(
+    @Body() dto: TriggerReconciliationRunDto,
+    @CurrentUser('sub') userId: string,
+  ) {
+    return this.reconciliationService.runReconciliation(dto, userId);
+  }
+
+  @Get('reconciliation/discrepancies')
+  @ApiOperation({
+    summary: 'Listar discrepâncias financeiras sinalizadas para revisão manual',
+  })
+  async listReconciliationDiscrepancies(@Query() query: QueryDiscrepanciesDto) {
+    return this.reconciliationService.listDiscrepancies(query);
+  }
+
+  @Post('reconciliation/discrepancies/:id/adjust')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Aplicar ajuste contabilístico auditado ou resolver discrepância de reconciliação',
+    description:
+      'Executa ajuste atómico (crédito/débito de carteira com movimento no razão, sincronização de estado de pagamento ou baixa manual) e grava histórico imutável em ReconciliationAdjustment e FinancialAuditLog.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID da discrepância de reconciliação' })
+  async applyReconciliationAdjustment(
+    @Param('id') id: string,
+    @Body() dto: ApplyReconciliationAdjustmentDto,
+    @CurrentUser('sub') userId: string,
+    @Ip() ip: string,
+  ) {
+    return this.reconciliationService.applyAdjustment(id, dto, userId, ip);
+  }
+
+  @Get('reconciliation/webhooks')
+  @ApiOperation({
+    summary: 'Consultar registo de eventos de webhooks recebidos, falhados e reprocessados',
+  })
+  async listWebhookEvents(@Query() query: QueryWebhookEventsDto) {
+    return this.reconciliationService.listWebhookEvents(query);
+  }
+
+  @Post('reconciliation/webhooks/replay')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Reprocessar eventos de webhook perdidos ou falhados de forma idempotente',
+  })
+  async replayWebhookEvents(
+    @Body() dto: ReplayWebhooksDto,
+    @CurrentUser('sub') userId: string,
+  ) {
+    return this.reconciliationService.replayPendingWebhooks({
+      eventId: dto.eventId,
+      limit: dto.limit,
+      actorUserId: userId,
+    });
   }
 
   @Get('providers-payouts')

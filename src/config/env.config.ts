@@ -17,6 +17,30 @@ export function getEnvFilePaths(nodeEnv = process.env.NODE_ENV || 'development')
   ];
 }
 
+function loadSecretFiles(): void {
+  const secretKeys = [
+    'JWT_SECRET',
+    'JWT_SECRET_PREVIOUS',
+    'API_ACCESS_TOKEN',
+    'API_ACCESS_TOKEN_PREVIOUS',
+    'DATA_ENCRYPTION_KEY',
+    'GPAY_API_KEY',
+    'GPAY_WEBHOOK_SECRET_KEY',
+    'GPAY_WEBHOOK_SECRET_KEY_PREVIOUS',
+    'BREVO_API_KEY',
+    'CLOUDINARY_API_SECRET',
+    'DATABASE_URL',
+    'REDIS_URL',
+  ];
+
+  for (const key of secretKeys) {
+    const filePath = process.env[`${key}_FILE`];
+    if (filePath && !process.env[key] && fs.existsSync(filePath)) {
+      process.env[key] = fs.readFileSync(filePath, 'utf8').trim();
+    }
+  }
+}
+
 function loadEnvironmentFiles(): void {
   const cwd = process.cwd();
   for (const relativeFile of getEnvFilePaths()) {
@@ -25,6 +49,7 @@ function loadEnvironmentFiles(): void {
       dotenv.config({ path: fullPath, override: false });
     }
   }
+  loadSecretFiles();
 }
 
 loadEnvironmentFiles();
@@ -72,31 +97,44 @@ export const envSchema = z
     REDIS_KEY_PREFIX: z.string().default('autonomous:'),
     CACHE_DEFAULT_TTL: z.coerce.number().int().positive().default(300),
 
-    // 4. Autenticação & Segurança (JWT + Token/Hash de Acesso Global da API)
+    // 4. Autenticação & Segurança (JWT + Rotação Dual-Key + Token/Hash de Acesso Global da API)
     JWT_SECRET: z
       .string()
       .min(
         32,
         'A variável JWT_SECRET deve possuir no mínimo 32 caracteres para garantir segurança criptográfica.',
       ),
+    JWT_SECRET_PREVIOUS: z.string().optional().default(''),
+    JWT_SECRET_ROTATED_AT: z.string().optional().default(''),
     JWT_ACCESS_EXPIRATION: z.string().default('15m'),
     JWT_REFRESH_EXPIRATION: z.string().default('7d'),
     API_ACCESS_TOKEN: z.string().optional().default(''),
+    API_ACCESS_TOKEN_PREVIOUS: z.string().optional().default(''),
+    API_ACCESS_TOKEN_ROTATED_AT: z.string().optional().default(''),
     API_ACCESS_GUARD_ENABLED: booleanSchema(true),
+    KEY_ROTATION_MAX_AGE_DAYS: z.coerce.number().int().positive().default(90),
+    WEBHOOK_REPLAY_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
 
-    // 5. CORS & Rate Limiting
+    // 5. CORS & Rate Limiting Distribuído (Multi-Instância & Por Tipo de Cliente)
     CORS_ORIGIN: z.string().default('*'),
     CORS_ALLOW_ALL: booleanSchema(true),
     THROTTLE_TTL: z.coerce.number().int().positive().default(60),
     THROTTLE_LIMIT: z.coerce.number().int().positive().default(100),
+    THROTTLE_MULTIPLIER_MOBILE: z.coerce.number().positive().default(1.5),
+    THROTTLE_MULTIPLIER_PARTNER: z.coerce.number().positive().default(3),
+    THROTTLE_MULTIPLIER_PUBLIC: z.coerce.number().positive().default(0.6),
+    THROTTLE_IP_CEILING_MULTIPLIER: z.coerce.number().positive().default(2),
+    PARTNER_API_KEYS: z.string().optional().default(''),
 
     // 6. Logging Estruturado
     LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
     LOG_FORMAT: z.enum(['json', 'pretty']).optional(),
 
-    // 7. Proxy, Uploads & Migrações
+    // 7. Proxy, Limites de Payload, Uploads & Migrações
     HTTP_PORT: z.coerce.number().int().positive().default(80),
     CLIENT_MAX_BODY_SIZE: z.string().default('50M'),
+    JSON_BODY_LIMIT: z.string().default('1mb'),
+    URLENCODED_BODY_LIMIT: z.string().default('1mb'),
     RUN_MIGRATIONS: booleanSchema(true),
 
     // 8. Documentação OpenAPI (Swagger)
@@ -107,9 +145,22 @@ export const envSchema = z
     PAGINATION_DEFAULT_LIMIT: z.coerce.number().int().positive().default(20),
     PAGINATION_MAX_LIMIT: z.coerce.number().int().positive().default(100),
 
-    // 10. Observabilidade & Métricas
+    // 10. Observabilidade, OpenTelemetry, Métricas & Alertas Operacionais
     OBSERVE_APP_KEY: z.string().default('autonomous-key'),
     OBSERVE_APP_SECRET: z.string().default('autonomous-secret'),
+    OTEL_ENABLED: booleanSchema(true),
+    OTEL_SERVICE_NAME: z.string().default('autonomous-api'),
+    OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional().default(''),
+    PRISMA_SLOW_QUERY_MS: z.coerce.number().int().positive().default(200),
+    ALERT_ERROR_RATE_THRESHOLD_PCT: z.coerce.number().positive().default(5),
+    ALERT_LATENCY_P95_THRESHOLD_MS: z.coerce.number().positive().default(1000),
+    ALERT_QUEUE_BACKLOG_THRESHOLD: z.coerce.number().int().positive().default(50),
+    ALERT_QUEUE_MAX_WAIT_MS: z.coerce.number().int().positive().default(60000),
+    ALERT_QUEUE_FAILED_THRESHOLD: z.coerce.number().int().positive().default(10),
+    ALERT_MEMORY_RSS_MB: z.coerce.number().int().positive().default(1024),
+    ALERT_WEBHOOK_URL: z.string().optional().default(''),
+    ALERT_EMAIL_TO: z.string().optional().default(''),
+    ALERT_EVALUATION_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
 
     // 11. Gateway de SMS Ombala (Angola)
     OMBALA_BASE_URL: z.string().url(),
@@ -137,6 +188,7 @@ export const envSchema = z
     GPAY_API_KEY: z.string().optional().default(''),
     GPAY_REDIRECT_URL: z.string().optional().default(''),
     GPAY_WEBHOOK_SECRET_KEY: z.string().optional().default(''),
+    GPAY_WEBHOOK_SECRET_KEY_PREVIOUS: z.string().optional().default(''),
     PUSH_PROVIDER_URL: z.string().optional().default(''),
     PUSH_PROVIDER_API_KEY: z.string().optional().default(''),
     WITHDRAWAL_AUTO_APPROVE_MAX: z.coerce.number().int().nonnegative().default(50000),
@@ -145,6 +197,10 @@ export const envSchema = z
     TOPUP_SINGLE_MAX: z.coerce.number().int().positive().default(500000),
     TOPUP_DAILY_LIMIT: z.coerce.number().int().positive().default(1000000),
     TOPUP_MONTHLY_LIMIT: z.coerce.number().int().positive().default(5000000),
+    RECONCILIATION_CRON_PATTERN: z.string().default('0 * * * *'),
+    RECONCILIATION_LOOKBACK_HOURS: z.coerce.number().int().positive().default(24),
+    RECONCILIATION_STALE_PAYMENT_HOURS: z.coerce.number().int().positive().default(24),
+    IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().positive().default(24),
 
     // 14. Segurança, Antifraude, Criptografia & Retenção Legal de Dados
     DATA_ENCRYPTION_KEY: z.string().optional().default(''),

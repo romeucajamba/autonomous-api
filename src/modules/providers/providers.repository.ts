@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service.js';
+import { sanitizePrismaSearchTerm } from '../../common/utils/search-sanitizer.util.js';
 import {
   ProviderCatalog,
   ProviderPost,
@@ -63,11 +64,13 @@ export class ProvidersRepository {
     }
 
     if (params.search) {
-      const term = params.search.trim();
-      where.OR = [
-        { name: { contains: term, mode: 'insensitive' } },
-        { description: { contains: term, mode: 'insensitive' } },
-      ];
+      const term = sanitizePrismaSearchTerm(params.search, 100);
+      if (term) {
+        where.OR = [
+          { name: { contains: term, mode: 'insensitive' } },
+          { description: { contains: term, mode: 'insensitive' } },
+        ];
+      }
     }
 
     if (params.minPrice !== undefined || params.maxPrice !== undefined) {
@@ -194,17 +197,23 @@ export class ProvidersRepository {
     };
 
     if (params.workArea) {
-      where.workArea = {
-        contains: params.workArea.trim(),
-        mode: 'insensitive',
-      };
+      const workArea = sanitizePrismaSearchTerm(params.workArea, 80);
+      if (workArea) {
+        where.workArea = {
+          contains: workArea,
+          mode: 'insensitive',
+        };
+      }
     }
 
     if (params.province) {
-      where.serviceProvince = {
-        contains: params.province.trim(),
-        mode: 'insensitive',
-      };
+      const province = sanitizePrismaSearchTerm(params.province, 80);
+      if (province) {
+        where.serviceProvince = {
+          contains: province,
+          mode: 'insensitive',
+        };
+      }
     }
 
     if (params.municipality) {
@@ -238,13 +247,15 @@ export class ProvidersRepository {
     }
 
     if (params.search) {
-      const term = params.search.trim();
-      where.OR = [
-        { name: { contains: term, mode: 'insensitive' } },
-        { bio: { contains: term, mode: 'insensitive' } },
-        { workArea: { contains: term, mode: 'insensitive' } },
-        { workDescription: { contains: term, mode: 'insensitive' } },
-      ];
+      const term = sanitizePrismaSearchTerm(params.search, 100);
+      if (term) {
+        where.OR = [
+          { name: { contains: term, mode: 'insensitive' } },
+          { bio: { contains: term, mode: 'insensitive' } },
+          { workArea: { contains: term, mode: 'insensitive' } },
+          { workDescription: { contains: term, mode: 'insensitive' } },
+        ];
+      }
     }
 
     if (params.minPrice !== undefined || params.maxPrice !== undefined) {

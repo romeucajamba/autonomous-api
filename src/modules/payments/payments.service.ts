@@ -14,6 +14,8 @@ import { PaymentGatewayService } from './payment-gateway.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { FinancialAuditService } from '../security/financial-audit.service.js';
+import { ReconciliationService } from '../finance/reconciliation.service.js';
+import { QueuesService } from '../../infra/queues/queues.service.js';
 import { CreatePaymentDto, GenerateProviderReferenceDto } from './dto/create-payment.dto.js';
 import { QueryPaymentsDto } from './dto/query-payments.dto.js';
 import {
@@ -37,6 +39,8 @@ export class PaymentsService {
     @Optional() private readonly gatewayService?: PaymentGatewayService,
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly financialAuditService?: FinancialAuditService,
+    @Optional() private readonly queuesService?: QueuesService,
+    @Optional() private readonly reconciliationService?: ReconciliationService,
   ) {}
 
   /**
@@ -650,18 +654,45 @@ export class PaymentsService {
     dto: GpayWebhookDto,
     webhookSecretKey?: string,
     ipAddress?: string,
+    signatureContext?: {
+      rawBody?: Buffer | string;
+      signatureHeader?: string;
+      timestampHeader?: string;
+    },
   ) {
-    if (this.gatewayService && !this.gatewayService.verifyWebhookAuth(webhookSecretKey)) {
+    const signatureValid =
+      !this.gatewayService ||
+      this.gatewayService.verifyWebhookAuth(webhookSecretKey, signatureContext);
+
+    const incomingTxId = (dto.data?.transaction_id || dto.transactionId || '').trim();
+    const incomingEvent = dto.event || 'transaction.updated';
+
+    const webhookLog = this.reconciliationService
+      ? await this.reconciliationService.recordIncomingWebhook({
+          provider: 'gpaygo',
+          eventType: incomingEvent,
+          transactionId: incomingTxId || null,
+          payload: dto as unknown as Record<string, unknown>,
+          signatureValid,
+          ipAddress,
+        })
+      : null;
+
+    if (!signatureValid) {
       throw new UnauthorizedException(
-        'Chave secreta (webhook-secret-key) do webhook GpayGo inválida ou ausente.',
+        'Chave secreta (webhook-secret-key) ou assinatura HMAC do webhook GpayGo inválida ou ausente.',
       );
     }
 
-    const transactionId = (dto.data?.transaction_id || dto.transactionId || '').trim();
+    const transactionId = incomingTxId;
     const rawStatus = dto.data?.status || dto.status || '';
-    const eventName = dto.event || 'transaction.updated';
+    const eventName = incomingEvent;
 
     if (!transactionId) {
+      await this.reconciliationService?.markWebhookEventOutcome(webhookLog?.id, {
+        status: 'failed',
+        error: 'data.transaction_id em falta',
+      });
       throw new BadRequestException(
         'Payload do webhook GpayGo inválido: campo data.transaction_id em falta.',
       );
@@ -669,6 +700,10 @@ export class PaymentsService {
 
     const payment = await this.repository.findByGpayTransactionId(transactionId);
     if (!payment) {
+      await this.reconciliationService?.markWebhookEventOutcome(webhookLog?.id, {
+        status: 'failed',
+        error: `Pagamento não encontrado para ${transactionId}`,
+      });
       throw new NotFoundException(
         `Pagamento não encontrado para transação GpayGo "${transactionId}".`,
       );
@@ -770,6 +805,33 @@ export class PaymentsService {
           metadata: { ...webhookMeta, creditedToProvider },
         });
       }
+
+      if (this.queuesService) {
+        await this.queuesService
+          .enqueuePaymentJob(
+            {
+              type: 'payment_post_settlement',
+              paymentId: payment.id,
+              requestId: payment.requestId,
+              transactionId,
+              amount: payment.amount,
+              creditedAmount: creditedToProvider,
+              clientEmail: (payment.client as any)?.user?.email || null,
+              clientName: payment.client?.name || null,
+              providerEmail: (payment.provider as any)?.user?.email || null,
+              providerName: payment.provider?.name || null,
+              serviceTitle: (payment.request as any)?.serviceName || 'Serviço Autonomous',
+              referenceNumber: webhookMeta.referenceNumber,
+            },
+            `payment-post-${payment.id}`,
+          )
+          .catch(() => {});
+      }
+
+      await this.reconciliationService?.markWebhookEventOutcome(webhookLog?.id, {
+        status: 'processed',
+        paymentId: payment.id,
+      });
 
       return {
         message: 'Webhook GpayGo processado: pagamento confirmado e carteira do prestador creditada.',

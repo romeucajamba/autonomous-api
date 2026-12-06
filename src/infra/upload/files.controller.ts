@@ -36,6 +36,11 @@ import {
   DocumentUploadService,
   type DocumentUploadFolder,
 } from './doc/document-upload.service.js';
+import {
+  ReplaceFileDto,
+  UploadDocumentMetaDto,
+  UploadImageMetaDto,
+} from './dto/files.dto.js';
 
 const VALID_IMAGE_FOLDERS = new Set<ImageUploadFolder>([
   'avatars',
@@ -102,12 +107,11 @@ export class FilesController {
   @ApiResponse({ status: 400, description: 'Ficheiro ausente, formato inválido ou acima de 5 MB.' })
   async uploadImage(
     @UploadedFile() file: Express.Multer.File,
-    @Body('folder') folder?: string,
+    @Body() dto: UploadImageMetaDto,
   ) {
+    const folder = dto?.folder;
     const safeFolder: ImageUploadFolder =
-      folder && VALID_IMAGE_FOLDERS.has(folder as ImageUploadFolder)
-        ? (folder as ImageUploadFolder)
-        : 'general';
+      folder && VALID_IMAGE_FOLDERS.has(folder) ? folder : 'general';
 
     const uploaded = await this.imageUploadService.saveImage(file, safeFolder);
     return {
@@ -152,12 +156,11 @@ export class FilesController {
   @ApiResponse({ status: 400, description: 'Ficheiro ausente, formato inválido ou acima de 10 MB.' })
   async uploadDocument(
     @UploadedFile() file: Express.Multer.File,
-    @Body('folder') folder?: string,
+    @Body() dto: UploadDocumentMetaDto,
   ) {
+    const folder = dto?.folder;
     const safeFolder: DocumentUploadFolder =
-      folder && VALID_DOCUMENT_FOLDERS.has(folder as DocumentUploadFolder)
-        ? (folder as DocumentUploadFolder)
-        : 'documents';
+      folder && VALID_DOCUMENT_FOLDERS.has(folder) ? folder : 'documents';
 
     const uploaded = await this.documentUploadService.saveDocument(file, safeFolder);
     return {
@@ -254,10 +257,9 @@ export class FilesController {
   @ApiResponse({ status: 400, description: 'Ficheiro inválido ou parâmetros em falta.' })
   async replaceFile(
     @UploadedFile() file: Express.Multer.File,
-    @Body('oldUrl') oldUrl?: string,
-    @Body('type') type?: 'image' | 'document',
-    @Body('folder') folder?: string,
+    @Body() dto: ReplaceFileDto,
   ) {
+    const { oldUrl, type, folder } = dto || {};
     if (!oldUrl || !oldUrl.trim()) {
       throw new BadRequestException(
         'Informe o campo "oldUrl" com a URL do ficheiro anterior a substituir.',

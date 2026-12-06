@@ -1,0 +1,98 @@
+{
+  "uid": "autonomous-overview",
+  "title": "Autonomous API — Observabilidade, Performance & Negócio",
+  "tags": ["autonomous", "observability", "opentelemetry", "prisma", "bullmq"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Throughput HTTP (req/s)",
+      "gridPos": { "h": 5, "w": 4, "x": 0, "y": 0 },
+      "targets": [{ "expr": "autonomous_http_throughput_rps", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Taxa de Erro HTTP 5xx (%)",
+      "gridPos": { "h": 5, "w": 4, "x": 4, "y": 0 },
+      "targets": [{ "expr": "autonomous_http_error_rate_pct", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Pedidos na Última Hora",
+      "gridPos": { "h": 5, "w": 4, "x": 8, "y": 0 },
+      "targets": [{ "expr": "autonomous_business_requests_last_hour", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "gauge",
+      "title": "Taxa de Conclusão 24h (%)",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "autonomous_business_completion_rate_24h_pct", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Prestadores Disponíveis Agora",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "expr": "autonomous_business_available_providers", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Latência HTTP Global (p50 / p95 / p99 ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "targets": [
+        { "expr": "autonomous_http_latency_ms{quantile=\"0.5\"}", "legendFormat": "p50", "refId": "A" },
+        { "expr": "autonomous_http_latency_ms{quantile=\"0.95\"}", "legendFormat": "p95", "refId": "B" },
+        { "expr": "autonomous_http_latency_ms{quantile=\"0.99\"}", "legendFormat": "p99", "refId": "C" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Latência p95 por Rota HTTP (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "targets": [
+        { "expr": "autonomous_http_route_latency_p95_ms", "legendFormat": "{{route}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Profiling Crítico: Pagamentos vs Matching (p95 ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "targets": [
+        { "expr": "autonomous_profiling_critical_p95_ms{group=\"payments\"}", "legendFormat": "payments p95 (ms)", "refId": "A" },
+        { "expr": "autonomous_profiling_critical_p95_ms{group=\"matching\"}", "legendFormat": "matching p95 (ms)", "refId": "B" },
+        { "expr": "autonomous_profiling_critical_p95_ms{group=\"payouts\"}", "legendFormat": "payouts p95 (ms)", "refId": "C" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Queries Prisma (Latência p50 / p95 / Slow Queries)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "targets": [
+        { "expr": "autonomous_prisma_query_latency_ms{quantile=\"0.5\"}", "legendFormat": "DB p50 (ms)", "refId": "A" },
+        { "expr": "autonomous_prisma_query_latency_ms{quantile=\"0.95\"}", "legendFormat": "DB p95 (ms)", "refId": "B" },
+        { "expr": "autonomous_prisma_slow_queries_total", "legendFormat": "Slow Queries", "refId": "C" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Filas BullMQ (Waiting & Failed)",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 21 },
+      "targets": [
+        { "expr": "autonomous_queue_jobs{state=\"waiting\"}", "legendFormat": "{{queue}} waiting", "refId": "A" },
+        { "expr": "autonomous_queue_jobs{state=\"failed\"}", "legendFormat": "{{queue}} failed", "refId": "B" }
+      ]
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { env } from '../../config/env.config.js';
 import { DomainException, ErrorCode } from '../exceptions/domain.exceptions.js';
 import type { RequestWithContext } from '../interceptors/logging.interceptor.js';
 
@@ -55,10 +56,41 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
       if (status === HttpStatus.TOO_MANY_REQUESTS) {
         code = ErrorCode.RATE_LIMIT_EXCEEDED;
-        message =
-          'Demasiadas tentativas num curto intervalo de tempo. Por favor, aguarde um momento antes de tentar novamente.';
         errorName = 'TooManyRequests';
+        const resObj = typeof res === 'object' && res !== null ? (res as Record<string, unknown>) : {};
+        const retryAfterSeconds =
+          typeof resObj['retryAfterSeconds'] === 'number' && resObj['retryAfterSeconds'] > 0
+            ? resObj['retryAfterSeconds']
+            : 60;
+
+        if (!response.getHeader?.('Retry-After')) {
+          response.setHeader?.('Retry-After', String(retryAfterSeconds));
+        }
+
+        message =
+          (typeof resObj['message'] === 'string' && resObj['message']) ||
+          `Demasiadas tentativas num curto intervalo de tempo. Por favor, aguarde ${retryAfterSeconds} segundos antes de tentar novamente.`;
+
+        details = {
+          retryAfterSeconds,
+          ...(resObj['limit'] !== undefined ? { limit: resObj['limit'] } : {}),
+          ...(resObj['resetAt'] !== undefined ? { resetAt: resObj['resetAt'] } : {}),
+          ...(resObj['clientTier'] !== undefined ? { clientTier: resObj['clientTier'] } : {}),
+          ...(resObj['scope'] !== undefined ? { scope: resObj['scope'] } : {}),
+        };
       }
+    } else if (
+      typeof exception === 'object' &&
+      exception !== null &&
+      ('type' in exception || 'status' in exception) &&
+      ((exception as { type?: string }).type === 'entity.too.large' ||
+        (exception as { status?: number }).status === HttpStatus.PAYLOAD_TOO_LARGE)
+    ) {
+      status = HttpStatus.PAYLOAD_TOO_LARGE;
+      code = ErrorCode.VALIDATION_ERROR;
+      errorName = 'PayloadTooLargeException';
+      message =
+        'O tamanho do payload enviado excede o limite máximo permitido pela API.';
     } else if (
       typeof exception === 'object' &&
       exception !== null &&
@@ -96,20 +128,35 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       }
     }
 
+    const isProduction = (process.env.NODE_ENV || env.NODE_ENV) === 'production';
+
+    // Em produção, oculta completamente stack traces, mensagens internas 5xx e detalhes internos
+    if (status >= 500 && isProduction) {
+      message =
+        'Ocorreu um erro interno no servidor. Por favor, tente novamente mais tarde.';
+      errorName = 'InternalServerError';
+      details = undefined;
+    }
+
     const requestId =
       request.requestId ||
       (typeof request.headers?.['x-request-id'] === 'string'
         ? request.headers['x-request-id']
         : undefined);
+    const tenantId = request.tenantId || null;
+    const traceId = request.traceId || null;
     const ip = request.ip || request.socket?.remoteAddress || 'unknown';
 
     const logPayload = {
       message: `[${request.method}] ${request.url} -> ${status} (${code})`,
-      requestId: requestId || null,
+      request_id: requestId || null,
+      tenant_id: tenantId,
+      trace_id: traceId,
       statusCode: status,
       code,
       error: errorName,
-      errorMessage: message,
+      errorMessage:
+        exception instanceof Error && status >= 500 ? exception.message : message,
       path: request.url,
       method: request.method,
       ip,
@@ -131,7 +178,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       code,
       error: errorName,
       message,
-      ...(details ? { details } : {}),
+      ...(!isProduction && details ? { details } : isProduction && status < 500 && details ? { details } : {}),
       ...(requestId ? { requestId } : {}),
       timestamp: new Date().toISOString(),
       path: request.url,

@@ -1,5 +1,7 @@
 export const QUEUE_NAMES = {
   NOTIFICATIONS: 'notifications',
+  PAYMENTS: 'payments',
+  MATCHING: 'matching',
   PAYMENT_RECONCILIATION: 'payment-reconciliation',
 } as const;
 
@@ -31,7 +33,51 @@ export interface NotificationJobPayload {
   deviceTokens?: string[];
 }
 
+export interface PaymentJobPayload {
+  type:
+    | 'payment_post_settlement'
+    | 'payment_reference_expiry_check'
+    | 'payment_receipt_email';
+  paymentId: string;
+  requestId?: string | null;
+  transactionId?: string | null;
+  amount?: number;
+  creditedAmount?: number;
+  clientEmail?: string | null;
+  clientName?: string | null;
+  providerEmail?: string | null;
+  providerName?: string | null;
+  serviceTitle?: string;
+  referenceNumber?: string | null;
+  invoiceNumber?: string | null;
+}
+
+export interface MatchingJobPayload {
+  type: 'auto_match_dispatch' | 'urgent_broadcast' | 'matching_escalation';
+  requestId: string;
+  categoryId?: string | null;
+  clientProfileId?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  maxDistanceKm?: number;
+  serviceArea?: string | null;
+  attempt?: number;
+}
+
 export interface PaymentReconciliationJobPayload {
   triggeredBy?: string;
   lookbackHours?: number;
+}
+
+export interface QueueHealthSnapshot {
+  name: QueueName;
+  waiting: number;
+  active: number;
+  completed: number;
+  failed: number;
+  delayed: number;
+  paused: number;
+  backlog: number;
+  oldestWaitingAgeMs: number;
+  delayedAlert: boolean;
 }

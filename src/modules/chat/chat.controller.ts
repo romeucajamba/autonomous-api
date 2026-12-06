@@ -25,6 +25,7 @@ import {
 import { ChatService } from './chat.service.js';
 import { ChatGateway } from './chat.gateway.js';
 import { SendMessageDto } from './dto/send-message.dto.js';
+import { SendImageMessageDto } from './dto/send-image-message.dto.js';
 import { QueryChatMessagesDto } from './dto/query-chat.dto.js';
 import {
   FlagMessageDto,
@@ -163,14 +164,14 @@ export class ChatController {
   async sendImageMessage(
     @Param('roomId') roomId: string,
     @UploadedFile() file: Express.Multer.File,
-    @Body('caption') caption: string | undefined,
+    @Body() dto: SendImageMessageDto,
     @CurrentUser() user: JwtPayload,
     @Ip() ip: string,
   ) {
     const message = await this.chatService.sendImageMessage(
       roomId,
       file,
-      caption,
+      dto?.caption,
       user,
       ip,
     );
