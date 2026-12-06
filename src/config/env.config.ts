@@ -33,6 +33,7 @@ function loadSecretFiles(): void {
     'REDIS_URL',
     'CSRF_SECRET',
     'AUTH_CHALLENGE_SECRET',
+    'BREVO_SMTP_PASS',
   ];
 
   for (const key of secretKeys) {
@@ -245,6 +246,12 @@ export const envSchema = z
     WAF_AUTH_ERRORS_THRESHOLD_60S: z.coerce.number().int().positive().default(25),
     WAF_NOT_FOUND_THRESHOLD_60S: z.coerce.number().int().positive().default(20),
     WAF_BAN_DURATIONS_SECONDS: z.string().default('600,1800,7200'),
+
+    // 16. Credenciais SMTP Brevo (Relay SMTP alternativo/complementar à API HTTP v3)
+    BREVO_SMTP_HOST: z.string().optional().default('smtp-relay.brevo.com'),
+    BREVO_SMTP_PORT: z.coerce.number().int().positive().default(587),
+    BREVO_SMTP_USER: z.string().optional().default(''),
+    BREVO_SMTP_PASS: z.string().optional().default(''),
   })
   .superRefine((data, ctx) => {
     if (data.API_ACCESS_TOKEN && data.API_ACCESS_TOKEN.trim().length < 32) {
