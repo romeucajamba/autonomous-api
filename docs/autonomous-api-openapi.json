@@ -26177,7 +26177,7 @@
   ],
   "servers": [
     {
-      "url": "http://localhost:3000",
+      "url": "https://api.autonomous.ao",
       "description": "Servidor (development)"
     }
   ],
