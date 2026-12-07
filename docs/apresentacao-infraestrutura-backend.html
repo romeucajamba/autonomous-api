@@ -1,0 +1,1164 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous API — Apresentação da Infraestrutura Técnica de Backend</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0f172a;
+      --bg-card: rgba(15, 23, 42, 0.78);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(56, 189, 248, 0.35);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #34d399;
+      --accent-3: #818cf8;
+      --warn: #fbbf24;
+      --danger: #fb7185;
+      --radius: 16px;
+      --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(1200px 600px at 10% 0%, rgba(56, 189, 248, 0.12), transparent 60%),
+        radial-gradient(900px 500px at 90% 100%, rgba(52, 211, 153, 0.10), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .deck {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    .slide {
+      position: absolute;
+      inset: 0;
+      padding: 46px 64px 86px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateX(32px) scale(0.99);
+      transition: opacity 0.35s ease, transform 0.35s ease;
+    }
+
+    .slide.active {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(0) scale(1);
+    }
+
+    .slide-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+    }
+
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      color: var(--accent);
+      margin-bottom: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .eyebrow .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent-2);
+      box-shadow: 0 0 12px var(--accent-2);
+    }
+
+    h1 {
+      font-size: clamp(36px, 4.4vw, 58px);
+      line-height: 1.08;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+    }
+
+    h2 {
+      font-size: clamp(24px, 2.7vw, 36px);
+      line-height: 1.15;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    h3 {
+      font-size: 17px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      color: #e2e8f0;
+    }
+
+    .lead {
+      font-size: clamp(16px, 1.5vw, 20px);
+      color: #cbd5e1;
+      line-height: 1.5;
+      max-width: 900px;
+      margin-top: 14px;
+    }
+
+    .gradient-text {
+      background: linear-gradient(95deg, #38bdf8 0%, #34d399 55%, #818cf8 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(56, 189, 248, 0.1);
+      color: #bae6fd;
+      white-space: nowrap;
+    }
+
+    .pill.green {
+      border-color: rgba(52, 211, 153, 0.4);
+      background: rgba(52, 211, 153, 0.12);
+      color: #a7f3d0;
+    }
+
+    .pill.indigo {
+      border-color: rgba(129, 140, 248, 0.4);
+      background: rgba(129, 140, 248, 0.12);
+      color: #c7d2fe;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      backdrop-filter: blur(8px);
+    }
+
+    .card.highlight {
+      border-color: rgba(56, 189, 248, 0.38);
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.92), rgba(15, 23, 42, 0.72));
+    }
+
+    .card.green-border {
+      border-color: rgba(52, 211, 153, 0.38);
+    }
+
+    .card.indigo-border {
+      border-color: rgba(129, 140, 248, 0.38);
+    }
+
+    .kpi-card {
+      text-align: left;
+      padding: 20px 22px;
+    }
+
+    .kpi-value {
+      font-size: clamp(30px, 3vw, 44px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      margin-bottom: 6px;
+    }
+
+    .kpi-label {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    ul.clean {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      font-size: 14.5px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    ul.clean li {
+      position: relative;
+      padding-left: 18px;
+    }
+
+    ul.clean li::before {
+      content: '▸';
+      position: absolute;
+      left: 0;
+      color: var(--accent-2);
+      font-weight: 700;
+    }
+
+    ul.clean li strong { color: #f8fafc; }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.12);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.2);
+    }
+
+    table.tech {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    table.tech th, table.tech td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    table.tech th {
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      background: rgba(15, 23, 42, 0.9);
+    }
+
+    table.tech td { color: #cbd5e1; }
+    table.tech td:first-child { color: #f8fafc; font-weight: 600; white-space: nowrap; }
+    table.tech td:nth-child(2) { color: #a7f3d0; font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
+
+    .layer-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .layer-row {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      gap: 16px;
+      align-items: center;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+    }
+
+    .layer-row.l2 { border-left-color: #22d3ee; }
+    .layer-row.l3 { border-left-color: #34d399; }
+    .layer-row.l4 { border-left-color: #818cf8; }
+    .layer-row.l5 { border-left-color: #fbbf24; }
+
+    .layer-title {
+      font-weight: 700;
+      font-size: 14px;
+      color: #f8fafc;
+    }
+
+    .layer-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .layer-desc {
+      font-size: 13.5px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
+      font-weight: 800;
+      font-size: 12px;
+      margin-right: 8px;
+      flex-shrink: 0;
+    }
+
+    .flow-step {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 13.5px;
+      color: #cbd5e1;
+      line-height: 1.45;
+      margin-bottom: 9px;
+    }
+
+    .arch-svg-wrap {
+      background: rgba(10, 16, 30, 0.85);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    .phase-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .phase-tag {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--accent-2);
+    }
+
+    .phase-scale {
+      font-size: 20px;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+
+    /* Barra inferior de controlo */
+    .controls {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 58px;
+      padding: 0 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(7, 11, 20, 0.86);
+      border-top: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+      z-index: 40;
+    }
+
+    .progress-bar {
+      position: fixed;
+      left: 0;
+      bottom: 58px;
+      height: 3px;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent-3));
+      transition: width 0.3s ease;
+      z-index: 45;
+    }
+
+    .brand-foot {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .brand-foot strong { color: #e2e8f0; }
+
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .nav-btn {
+      background: rgba(30, 41, 59, 0.85);
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .nav-btn:hover {
+      border-color: var(--accent);
+      color: #fff;
+      background: rgba(56, 189, 248, 0.16);
+    }
+
+    .counter {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: #cbd5e1;
+      padding: 0 8px;
+    }
+
+    /* Painel de Notas do Apresentador (Tecla N) */
+    .notes-panel {
+      position: fixed;
+      right: 24px;
+      bottom: 72px;
+      width: min(460px, 90vw);
+      background: rgba(2, 6, 23, 0.96);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 16px 18px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.55);
+      z-index: 60;
+      display: none;
+    }
+
+    .notes-panel.open { display: block; }
+    .notes-panel h4 {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    .notes-panel p {
+      font-size: 13.5px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+
+    /* Modal de Visão Geral (Tecla G) */
+    .overview {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.95);
+      z-index: 80;
+      padding: 40px 56px;
+      overflow-y: auto;
+      display: none;
+    }
+    .overview.open { display: block; }
+    .overview-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 16px;
+      margin-top: 22px;
+    }
+    .overview-item {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .overview-item:hover, .overview-item.current {
+      border-color: var(--accent);
+      transform: translateY(-2px);
+    }
+
+    /* Impressão / Exportação PDF (Ctrl+P -> Paisagem) */
+    @media print {
+      @page { size: landscape; margin: 0; }
+      html, body { overflow: visible; height: auto; background: #070b14 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .controls, .progress-bar, .notes-panel, .overview { display: none !important; }
+      .deck { height: auto; }
+      .slide {
+        position: relative !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        transform: none !important;
+        page-break-after: always;
+        min-height: 100vh;
+        padding: 36px 48px;
+      }
+    }
+
+    @media (max-width: 980px) {
+      .slide { padding: 24px 24px 76px; overflow-y: auto; justify-content: flex-start; }
+      .grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      .layer-row { grid-template-columns: 1fr; gap: 6px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="deck" id="deck">
+
+    <!-- ==================== SLIDE 1: CAPA ==================== -->
+    <section class="slide active" data-title="Capa & Resumo Executivo" data-notes="Abrir com confiança: o backend do Autonomous está pronto para produção, validado em deploy real na VPS com migrações automáticas, 273 testes a passar e 0 vulnerabilidades críticas. Duração estimada: 1 min.">
+      <div class="eyebrow"><span class="dot"></span> Reunião Técnica &amp; Executiva — Infraestrutura Backend</div>
+      <h1>Autonomous API<br /><span class="gradient-text">Infraestrutura Segura, Auditável &amp; Pronta para Escalar</span></h1>
+      <p class="lead">
+        Panorama completo do backend da plataforma: ferramentas utilizadas, arquitectura modular, pagamentos GpayGo sem custódia directa, segurança em profundidade, gestão de dados, observabilidade autónoma e capacidade de crescimento.
+      </p>
+
+      <div class="grid-4" style="margin-top: 34px;">
+        <div class="card kpi-card highlight">
+          <div class="kpi-value gradient-text">21 / 24</div>
+          <div class="kpi-label"><strong>Módulos &amp; Controllers</strong><br />Arquitectura modular + Chat WebSocket em tempo real</div>
+        </div>
+        <div class="card kpi-card green-border">
+          <div class="kpi-value" style="color:#34d399;">44</div>
+          <div class="kpi-label"><strong>Modelos PostgreSQL 18</strong><br />Prisma 7 ORM com migrações automáticas na VPS</div>
+        </div>
+        <div class="card kpi-card indigo-border">
+          <div class="kpi-value" style="color:#818cf8;">273</div>
+          <div class="kpi-label"><strong>Testes Automatizados</strong><br />43 suites (unitários, integração e Pen Test) — 100% PASS</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-value" style="color:#38bdf8;">0</div>
+          <div class="kpi-label"><strong>Falhas SAST &amp; CVEs High</strong><br />264 ficheiros auditados + 0 vulnerabilidades críticas</div>
+        </div>
+      </div>
+
+      <div style="margin-top: 26px; display: flex; gap: 10px; flex-wrap: wrap;">
+        <span class="pill green">Node.js 22 + TypeScript 6</span>
+        <span class="pill">NestJS 12 + Prisma 7</span>
+        <span class="pill indigo">Redis 7 + BullMQ 6</span>
+        <span class="pill">GpayGo + Ombala + Brevo + Cloudinary</span>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 2: FERRAMENTAS & STACK ==================== -->
+    <section class="slide" data-title="Stack Tecnológico & Ferramentas" data-notes="Explicar em 2 minutos o papel prático de cada peça: NestJS organiza a API, PostgreSQL garante consistência financeira, Redis + BullMQ trazem velocidade e processamento assíncrono, Nginx + Docker protegem e automatizam o deploy na VPS.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 01 · Ferramentas Utilizadas</div>
+          <h2>Stack Tecnológico e Papel de Cada Componente</h2>
+        </div>
+        <span class="pill">100% Moderno &amp; Open-Source Core</span>
+      </div>
+
+      <div class="card" style="padding: 8px 14px;">
+        <table class="tech">
+          <thead>
+            <tr>
+              <th>Ferramenta</th>
+              <th>Versão</th>
+              <th>Papel na Infraestrutura</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Node.js (ESM) + TypeScript</td>
+              <td>22 / 6.0</td>
+              <td>Runtime assíncrono de alta concorrência com tipagem estrita de ponta a ponta.</td>
+            </tr>
+            <tr>
+              <td>NestJS + Express + Socket.IO</td>
+              <td>12.0 / 4.8</td>
+              <td>Framework modular (21 módulos, 24 controllers), versionamento <code>/v1</code> e <code>/v2</code> e Chat em tempo real.</td>
+            </tr>
+            <tr>
+              <td>PostgreSQL + Prisma ORM</td>
+              <td>18 / 7.10</td>
+              <td>Base de dados relacional transaccional ACID (44 modelos), queries parametrizadas e migrações automáticas.</td>
+            </tr>
+            <tr>
+              <td>Redis + ioredis + BullMQ</td>
+              <td>7 / 6.x</td>
+              <td>Cache de baixa latência, sessões, Rate Limit distribuído, bloqueio WAF e 4 filas assíncronas com retentativas.</td>
+            </tr>
+            <tr>
+              <td>Nginx + Docker + Coolify</td>
+              <td>1.27 / 29</td>
+              <td>Reverse proxy, WAF na borda, protecção DDoS L4/L7, imagens multi-stage e rolling updates com healthcheck.</td>
+            </tr>
+            <tr>
+              <td>GpayGo · Ombala · Brevo · Cloudinary</td>
+              <td>REST / Webhooks</td>
+              <td>Pagamentos por referência (Multicaixa/ATM), SMS OTP em Angola, 11 templates de email HTML e gestão de mídia.</td>
+            </tr>
+            <tr>
+              <td>Zod · Helmet · OpenTelemetry · Vitest</td>
+              <td>4.6 / 8.3 / 4.1</td>
+              <td>Validação estrita de configuração/DTOs, headers HTTP seguros, tracing local, SAST, Pen Test e testes de carga k6.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 3: ARQUITECTURA ==================== -->
+    <section class="slide" data-title="Arquitectura do Backend" data-notes="Apontar no diagrama: todo o tráfego passa por 2 filtros de segurança antes de tocar na lógica de negócio; tarefas demoradas (SMS, Email, Reconciliação) saem do pedido HTTP e correm em Workers BullMQ.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 02 · Arquitectura Modular</div>
+          <h2>Fluxo de Pedidos, Camadas e Processamento Assíncrono</h2>
+        </div>
+        <span class="pill indigo">API Stateless + Workers</span>
+      </div>
+
+      <div class="arch-svg-wrap">
+        <svg viewBox="0 0 1120 355" width="100%" height="315" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Diagrama de Arquitectura Autonomous API">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+            </marker>
+            <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+            </marker>
+          </defs>
+
+          <!-- Clientes -->
+          <rect x="14" y="115" width="160" height="105" rx="14" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8" />
+          <text x="94" y="150" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">Clientes</text>
+          <text x="94" y="172" text-anchor="middle" fill="#94a3b8" font-size="12">App Móvel</text>
+          <text x="94" y="190" text-anchor="middle" fill="#94a3b8" font-size="12">Web &amp; Painel Admin</text>
+          <text x="94" y="208" text-anchor="middle" fill="#7dd3fc" font-size="11">HTTPS / WSS</text>
+
+          <!-- Nginx -->
+          <rect x="214" y="102" width="175" height="130" rx="14" fill="#0f172a" stroke="#22d3ee" stroke-width="1.8" />
+          <text x="301" y="136" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">Nginx Edge</text>
+          <text x="301" y="158" text-anchor="middle" fill="#a7f3d0" font-size="11.5">WAF Nativo em C</text>
+          <text x="301" y="176" text-anchor="middle" fill="#94a3b8" font-size="11.5">DDoS L4/L7 · Anti-Slowloris</text>
+          <text x="301" y="194" text-anchor="middle" fill="#94a3b8" font-size="11.5">3 Zonas Rate Limit</text>
+          <text x="301" y="212" text-anchor="middle" fill="#94a3b8" font-size="11.5">Gzip + Proxy Reverso</text>
+
+          <!-- API Core -->
+          <rect x="430" y="74" width="250" height="186" rx="16" fill="#111c36" stroke="#818cf8" stroke-width="2" />
+          <text x="555" y="105" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="800">NestJS 12 API Core</text>
+          <rect x="448" y="118" width="214" height="32" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.45" />
+          <text x="555" y="138" text-anchor="middle" fill="#7dd3fc" font-size="11.5" font-weight="600">WAF In-App · Rate Limit · CSRF · DTOs</text>
+          <rect x="448" y="158" width="214" height="40" rx="8" fill="#1e293b" stroke="#34d399" stroke-opacity="0.45" />
+          <text x="555" y="176" text-anchor="middle" fill="#a7f3d0" font-size="11.5" font-weight="600">21 Módulos de Domínio</text>
+          <text x="555" y="192" text-anchor="middle" fill="#94a3b8" font-size="10.5">Auth · Pagamentos · Bookings · Chat · Finance</text>
+          <rect x="448" y="206" width="214" height="36" rx="8" fill="#1e293b" stroke="#818cf8" stroke-opacity="0.45" />
+          <text x="555" y="228" text-anchor="middle" fill="#c7d2fe" font-size="11">Bulkhead/Timeout · OTel · Prometheus</text>
+
+          <!-- PostgreSQL -->
+          <rect x="735" y="20" width="170" height="86" rx="14" fill="#0f172a" stroke="#34d399" stroke-width="1.8" />
+          <text x="820" y="50" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">PostgreSQL 18</text>
+          <text x="820" y="70" text-anchor="middle" fill="#a7f3d0" font-size="11.5">Prisma 7 · 44 Modelos</text>
+          <text x="820" y="88" text-anchor="middle" fill="#94a3b8" font-size="11">ACID · Ledger SHA-256</text>
+
+          <!-- Redis + BullMQ -->
+          <rect x="735" y="128" width="170" height="92" rx="14" fill="#0f172a" stroke="#fbbf24" stroke-width="1.8" />
+          <text x="820" y="156" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">Redis 7 + BullMQ</text>
+          <text x="820" y="176" text-anchor="middle" fill="#fde68a" font-size="11.5">Cache · Sessões · Locks</text>
+          <text x="820" y="194" text-anchor="middle" fill="#94a3b8" font-size="11">4 Filas Assíncronas</text>
+          <text x="820" y="210" text-anchor="middle" fill="#94a3b8" font-size="10.5">Rate Limit &amp; WAF Bans</text>
+
+          <!-- GpayGo -->
+          <rect x="735" y="244" width="170" height="88" rx="14" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8" />
+          <text x="820" y="274" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">GpayGo Gateway</text>
+          <text x="820" y="294" text-anchor="middle" fill="#7dd3fc" font-size="11.5">Multicaixa Express / ATM</text>
+          <text x="820" y="312" text-anchor="middle" fill="#94a3b8" font-size="10.5">Webhook Autenticado</text>
+
+          <!-- Serviços Externos via Workers -->
+          <rect x="945" y="102" width="160" height="145" rx="14" fill="#0f172a" stroke="#94a3b8" stroke-width="1.4" />
+          <text x="1025" y="132" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="700">Workers &amp; Ext.</text>
+          <text x="1025" y="158" text-anchor="middle" fill="#cbd5e1" font-size="11.5">Ombala (SMS OTP)</text>
+          <text x="1025" y="180" text-anchor="middle" fill="#cbd5e1" font-size="11.5">Brevo (11 Emails)</text>
+          <text x="1025" y="202" text-anchor="middle" fill="#cbd5e1" font-size="11.5">Cloudinary (Media)</text>
+          <text x="1025" y="224" text-anchor="middle" fill="#a7f3d0" font-size="11">Reconciliação 1h</text>
+
+          <!-- Setas -->
+          <line x1="174" y1="167" x2="210" y2="167" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+          <line x1="389" y1="167" x2="426" y2="167" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+          <line x1="680" y1="115" x2="731" y2="66" stroke="#34d399" stroke-width="2" marker-end="url(#arrowGreen)" />
+          <line x1="680" y1="174" x2="731" y2="174" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+          <line x1="680" y1="226" x2="731" y2="282" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+          <line x1="731" y1="302" x2="680" y2="246" stroke="#34d399" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arrowGreen)" />
+          <line x1="905" y1="174" x2="941" y2="174" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+        </svg>
+      </div>
+
+      <div class="grid-3" style="margin-top: 16px;">
+        <div class="card">
+          <h3>Identidade &amp; Segurança</h3>
+          <p style="font-size:13px;color:var(--muted);"><code>auth</code>, <code>users</code>, <code>admin</code>, <code>audit</code>, <code>security</code></p>
+        </div>
+        <div class="card">
+          <h3>Marketplace &amp; Operação</h3>
+          <p style="font-size:13px;color:var(--muted);"><code>providers</code>, <code>bookings</code>, <code>chat</code>, <code>reviews</code>, <code>disputes</code>, <code>notifications</code></p>
+        </div>
+        <div class="card">
+          <h3>Motor Financeiro &amp; Workers</h3>
+          <p style="font-size:13px;color:var(--muted);"><code>payments</code>, <code>wallet</code>, <code>virtual-card</code>, <code>withdrawals</code>, <code>refunds</code>, <code>finance</code>, <code>worker</code></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 4: PAGAMENTOS GPAYGO ==================== -->
+    <section class="slide" data-title="Fluxo Financeiro (2 Métodos GpayGo)" data-notes="Enfatizar um ponto crucial de negócio e compliance: a plataforma não faz custódia bancária directa; regista contabilisticamente os valores liquidados na GpayGo. Destacar também a validação por original_amount + transaction_id + referenceNumber.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 03 · Motor Financeiro &amp; GpayGo</div>
+          <h2>Dois Métodos Oficiais de Pagamento Sem Custódia Bancária Directa</h2>
+        </div>
+        <span class="pill green">Cartão Automático: Cliente &amp; Prestador</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card highlight">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <h3 style="margin:0;color:#7dd3fc;">Método 1 · Cartão Digital + Saldo Interno</h3>
+            <span class="pill">Mín. 100 AOA</span>
+          </div>
+          <div class="flow-step"><span class="step-badge">1</span><span>Ao registar conta, Cliente e Prestador recebem <strong>cartão virtual automático</strong> (AOA).</span></div>
+          <div class="flow-step"><span class="step-badge">2</span><span>Cliente gera referência GpayGo (<code>POST /payments/wallet/topup-reference</code>) → guardado como <code>pending</code>.</span></div>
+          <div class="flow-step"><span class="step-badge">3</span><span>Cliente paga no Multicaixa Express ou ATM → <strong>Webhook GpayGo</strong> muda estado para <code>completed</code> e credita o cartão.</span></div>
+          <div class="flow-step"><span class="step-badge">4</span><span>Ao pagar serviço (<code>POST /payments/wallet/pay</code>), uma transacção atómica <strong>debita o cliente</strong> e <strong>credita o prestador</strong> na hora.</span></div>
+        </div>
+
+        <div class="card green-border">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <h3 style="margin:0;color:#6ee7b7;">Método 2 · Referência Directa do Prestador</h3>
+            <span class="pill green">Multicaixa / ATM</span>
+          </div>
+          <div class="flow-step"><span class="step-badge">1</span><span>Prestador gera referência por si (<code>POST /payments/provider/generate-reference</code>) ou após concluir serviço.</span></div>
+          <div class="flow-step"><span class="step-badge">2</span><span>API guarda o registo pendente e envia pedido à <strong>GpayGo</strong>, devolvendo <strong>Entidade + Referência + Validade</strong>.</span></div>
+          <div class="flow-step"><span class="step-badge">3</span><span>Prestador entrega a referência ao cliente, que paga no Multicaixa Express ou num ATM.</span></div>
+          <div class="flow-step"><span class="step-badge">4</span><span><strong>Webhook GpayGo</strong> notifica sucesso → emite fatura e <strong>credita automaticamente a carteira do prestador</strong>.</span></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 16px; display: flex; justify-content: space-between; align-items: center; gap: 18px; flex-wrap: wrap;">
+        <div style="font-size:13.5px; color:#cbd5e1;">
+          <strong style="color:#f8fafc;">Rigor Contabilístico no Webhook GpayGo:</strong>
+          Identificação cruzada por <code>transaction_id</code> + <code>referenceNumber</code>, crédito sempre pelo <code>original_amount</code> (ignorando o <code>amount</code> com desconto da taxa GpayGo), idempotência via <code>Idempotency-Key</code> e protecção anti-double-spending.
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 5: SEGURANÇA ==================== -->
+    <section class="slide" data-title="Segurança em Profundidade" data-notes="Mostrar que a segurança não depende de uma única barreira: são 5 camadas independentes desde o Nginx até à base de dados e ao pipeline de CI, tudo sem dependências externas pagas.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 04 · Segurança (Secções 24 a 28)</div>
+          <h2>Defesa em Profundidade — 5 Camadas de Protecção</h2>
+        </div>
+        <span class="pill green">Zero Hardcodes · OWASP Aligned</span>
+      </div>
+
+      <div class="layer-stack">
+        <div class="layer-row">
+          <div>
+            <div class="layer-title">1. Borda &amp; Rede (Nginx)</div>
+            <div class="layer-sub">Camadas 4 e 7 antes da API</div>
+          </div>
+          <div class="layer-desc">WAF nativo (bloqueia <code>sqlmap</code>, <code>nikto</code>, <code>nmap</code>, <code>/.env</code>, <code>/.git</code>, <code>TRACE</code>), 3 zonas de rate limit (<code>auth_limit</code>, <code>heavy_limit</code>, <code>api_limit</code>), limite de ligações por IP e timeouts anti-Slowloris.</div>
+        </div>
+
+        <div class="layer-row l2">
+          <div>
+            <div class="layer-title">2. WAF In-App &amp; Anomalias</div>
+            <div class="layer-sub">Middleware global NestJS</div>
+          </div>
+          <div class="layer-desc">Inspecção em tempo real contra SQLi, XSS, Path Traversal, Command Injection e Request Smuggling + detecção de picos e rajadas <code>401/403/404</code> com <strong>bloqueio automático temporário progressivo de IP</strong> (10m → 30m → 2h) via Redis.</div>
+        </div>
+
+        <div class="layer-row l3">
+          <div>
+            <div class="layer-title">3. API, Rate Limit &amp; CSRF</div>
+            <div class="layer-sub">Protecção de abuso &amp; sessões</div>
+          </div>
+          <div class="layer-desc"><strong>Helmet</strong> (CSP, HSTS, X-Frame-Options <code>DENY</code>), CORS por allowlist, Rate Limit distribuído via Redis (por utilizador + tecto por IP + perfis Mobile/Parceiro/Web), guarda <strong>CSRF Double-Submit HMAC</strong> e <strong>Bulkhead + Timeout</strong> (<code>503/504</code>) em operações pesadas.</div>
+        </div>
+
+        <div class="layer-row l4">
+          <div>
+            <div class="layer-title">4. Autenticação &amp; Brute Force</div>
+            <div class="layer-sub">Identidade &amp; Anti-Enumeração</div>
+          </div>
+          <div class="layer-desc"><strong>Bloqueio progressivo de conta</strong> (15m → 30m → 2h → 24h), <strong>desafio anti-bot interno HMAC</strong> após 3 falhas, anti-enumeração com equalização bcrypt em tempo constante, OTP/2FA de 5 min com queima à 5.ª falha e rotação dual-key sem downtime.</div>
+        </div>
+
+        <div class="layer-row l5">
+          <div>
+            <div class="layer-title">5. Dados, SQLi &amp; CI/CD</div>
+            <div class="layer-sub">Integridade &amp; Auditoria</div>
+          </div>
+          <div class="layer-desc">100% DTOs validados (anti-Mass Assignment), payloads limitados a <code>1mb</code>, queries 100% parametrizadas (Prisma), PII cifrado em <strong>AES-256-GCM</strong>, <strong>SAST</strong> + <strong>Pen Test automatizado</strong> + <code>pnpm audit</code> (0 CVEs) no GitHub Actions.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 6: BASE DE DADOS & DADOS ==================== -->
+    <section class="slide" data-title="Base de Dados & Gestão de Informações" data-notes="Sublinhar três garantias de negócio: migrações automáticas validadas na VPS, cadeia SHA-256 imutável + reconciliação horária que detecta qualquer cêntimo fora do sítio, e Backup/DR + conformidade legal de retenção.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 05 · Base de Dados &amp; Governação</div>
+          <h2>PostgreSQL 18, Integridade Financeira e Protecção de Dados</h2>
+        </div>
+        <span class="pill">44 Modelos · ACID · SHA-256</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card highlight">
+          <h3>Estrutura &amp; Evolução Controlada</h3>
+          <ul class="clean">
+            <li><strong>44 tabelas relacionais</strong> geridas pelo <strong>Prisma ORM 7.10</strong> sobre PostgreSQL 18 (adaptador nativo <code>pg</code>).</li>
+            <li><strong>Migrações versionadas e automáticas:</strong> <code>prisma migrate dev</code> em desenvolvimento e <code>prisma migrate deploy</code> automático no arranque do container em produção (já validado na VPS).</li>
+            <li><strong>Criptografia PII em repouso (AES-256-GCM):</strong> BI, NIF e IBAN cifrados na base de dados com chave dedicada e índices cegos HMAC para detecção antifraude de duplicados.</li>
+          </ul>
+        </div>
+
+        <div class="card green-border">
+          <h3>Reconciliação &amp; Auditoria Imutável</h3>
+          <ul class="clean">
+            <li><strong>Ledger SHA-256 encadeado:</strong> cada evento em <code>FinancialAuditLog</code> inclui o hash do anterior — verificável a qualquer momento em <code>/security/financial-audit/verify</code>.</li>
+            <li><strong>Reconciliação horária automática (BullMQ):</strong> cruza transacções internas vs. GpayGo, audita saldos algébricos de todas as carteiras e reprocessa webhooks perdidos.</li>
+            <li><strong>Histórico de ajustes auditados:</strong> discrepâncias sinalizadas para revisão manual com relatório executivo financeiro.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Privacidade &amp; Retenção Legal</h3>
+          <ul class="clean">
+            <li>Retenção configurável: Chat (<strong>90d</strong>), Notificações (<strong>180d</strong>), Sinais Antifraude (<strong>365d</strong>) e Registos Financeiros/Fiscais (<strong>5 anos</strong>).</li>
+            <li>Portabilidade de dados pessoais e fluxo legal de anonimização preservando obrigações fiscais.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>Backup &amp; Disaster Recovery</h3>
+          <ul class="clean">
+            <li>Scripts dedicados em <code>scripts/dr/</code> para backup do PostgreSQL, snapshots do Redis e verificação automática de integridade.</li>
+            <li>Runbook operacional de restauro testável documentado em <code>docs/DISASTER_RECOVERY.md</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 7: DESEMPENHO & OBSERVABILIDADE ==================== -->
+    <section class="slide" data-title="Desempenho & Observabilidade Autónoma" data-notes="Reforçar uma vantagem prática imediata: não estamos a pagar Datadog, Sentry ou Grafana Cloud. A própria API já gera dashboard JSON, métricas Prometheus, profiling de fluxos críticos e alertas operacionais.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 06 · Desempenho &amp; Observabilidade</div>
+          <h2>Performance Otimizada e Monitorização 100% Independente</h2>
+        </div>
+        <span class="pill green">Custo Zero Externo</span>
+      </div>
+
+      <div class="grid-3">
+        <div class="card highlight">
+          <h3>Velocidade &amp; Resiliência</h3>
+          <ul class="clean">
+            <li><strong>Cache Redis 7</strong> para leituras frequentes e sessões multi-dispositivo.</li>
+            <li><strong>4 Filas BullMQ</strong> (<code>notifications</code>, <code>payments</code>, <code>matching</code>, <code>reconciliation</code>) com retentativas e backoff fora do ciclo HTTP.</li>
+            <li><strong>Compressão Gzip</strong>, paginação limitada (<code>max 100</code>) e <strong>Bulkhead + Timeout</strong> em exportações e uploads.</li>
+          </ul>
+        </div>
+
+        <div class="card indigo-border">
+          <h3>Observabilidade Embutida</h3>
+          <ul class="clean">
+            <li><strong>Logs JSON correlacionados:</strong> <code>request_id</code>, <code>trace_id</code>, <code>span_id</code> e <code>tenant_id</code> automáticos via <code>AsyncLocalStorage</code> + OpenTelemetry local.</li>
+            <li><strong>Profiling automático:</strong> mede fluxos críticos (<code>payments</code>, <code>matching</code>, <code>payouts</code>) e queries lentas do Prisma (<code>&gt; 200ms</code>).</li>
+            <li><strong>Health checks reais</strong> (<code>/health/dependencies</code>) para PostgreSQL, Redis, RAM e disco.</li>
+          </ul>
+        </div>
+
+        <div class="card green-border">
+          <h3>Endpoints Prontos na API</h3>
+          <ul class="clean">
+            <li><code>GET /observability/dashboard</code> — Latência P50/P95/P99, erros 5xx, filas e memória.</li>
+            <li><code>GET /observability/business-metrics</code> — KPIs de pedidos, GMV, carteiras e prestadores.</li>
+            <li><code>GET /observability/alerts</code> — Alertas automáticos por limiar + aviso por email (Brevo).</li>
+            <li><code>GET /metrics</code> — Formato Prometheus pronto para Grafana self-hosted.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <span style="font-size:14px; color:#cbd5e1;"><strong style="color:#f8fafc;">Testes de Carga Prontos:</strong> Suite <code>k6</code> + script nativo Node (<code>pnpm run test:load</code>) para validar picos de tráfego antes de campanhas.</span>
+        <span class="pill">Pronto para Grafana + Prometheus</span>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 8: QUALIDADE & CI/CD ==================== -->
+    <section class="slide" data-title="Qualidade, Testes & CI/CD" data-notes="Estes números são verificados automaticamente a cada alteração no código — garantem que novas funcionalidades não partem pagamentos, segurança nem contratos de API.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 07 · Qualidade &amp; Engenharia</div>
+          <h2>Pipeline Automatizado de Verificação e Entrega Contínua</h2>
+        </div>
+        <span class="pill indigo">GitHub Actions + Coolify</span>
+      </div>
+
+      <div class="grid-4" style="margin-bottom: 18px;">
+        <div class="card kpi-card green-border">
+          <div class="kpi-value" style="color:#34d399;">43 / 43</div>
+          <div class="kpi-label"><strong>Suites de Teste</strong><br />40 unitárias + 3 de integração de fluxos críticos</div>
+        </div>
+        <div class="card kpi-card highlight">
+          <div class="kpi-value" style="color:#38bdf8;">273</div>
+          <div class="kpi-label"><strong>Testes a Passar</strong><br />Pagamentos, GpayGo, Reconciliação, Auth, Antifraude</div>
+        </div>
+        <div class="card kpi-card indigo-border">
+          <div class="kpi-value" style="color:#818cf8;">264</div>
+          <div class="kpi-label"><strong>Ficheiros em SAST</strong><br />Verificação automática de SQLi, DTOs e segredos</div>
+        </div>
+        <div class="card kpi-card">
+          <div class="kpi-value" style="color:#fbbf24;">0</div>
+          <div class="kpi-label"><strong>Erros Lint &amp; CVEs</strong><br />Oxlint limpo e 0 vulnerabilidades High/Critical</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Portões Automáticos no CI (Cada Push / PR)</h3>
+          <ul class="clean">
+            <li><strong>Qualidade:</strong> <code>pnpm lint</code> (Oxlint) + <code>pnpm build</code> + <code>pnpm test:cov</code> + testes de integração.</li>
+            <li><strong>Segurança:</strong> <code>pnpm audit --prod</code> + <code>pnpm run security:sast</code> + <strong><code>pnpm run security:pentest</code></strong> + Dependabot semanal.</li>
+            <li><strong>Container:</strong> validação do build Docker multi-stage de produção antes do merge.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Deploy Contínuo na VPS (Coolify)</h3>
+          <ul class="clean">
+            <li>Build reproduzível via <code>Dockerfile</code> multi-stage (imagem final minimalista sem devDependencies).</li>
+            <li>Arranque executa <code>prisma migrate deploy</code> automaticamente e valida conectividade à BD.</li>
+            <li><strong>Rolling update com healthcheck:</strong> em caso de falha, o Coolify mantém a versão anterior activa sem downtime.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 9: CRESCIMENTO & ESCALABILIDADE ==================== -->
+    <section class="slide" data-title="Capacidade de Crescimento" data-notes="O grande diferencial arquitectónico: o código já é 100% stateless com estado partilhado em Redis. Escalar de 1.000 para 100.000+ utilizadores é uma decisão de infra-estrutura, não de reescrita.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 08 · Escalabilidade</div>
+          <h2>Capacidade de Crescimento — Sem Reescrever o Backend</h2>
+        </div>
+        <span class="pill green">Arquitectura Stateless</span>
+      </div>
+
+      <div class="grid-3">
+        <div class="card phase-card highlight">
+          <div class="phase-tag">Fase 1 · Lançamento (Actual)</div>
+          <div class="phase-scale">Até ~10.000 utilizadores</div>
+          <ul class="clean">
+            <li>1 VPS com Docker/Coolify (1 instância API + PostgreSQL 18 + Redis 7 + Nginx).</li>
+            <li>Custo de infraestrutura reduzido e previsível.</li>
+            <li>Observabilidade 100% interna e migrações automáticas.</li>
+            <li>Ideal para validação comercial e crescimento inicial em Angola.</li>
+          </ul>
+        </div>
+
+        <div class="card phase-card green-border">
+          <div class="phase-tag">Fase 2 · Expansão Regional</div>
+          <div class="phase-scale">10.000 – 100.000 utilizadores</div>
+          <ul class="clean">
+            <li><strong>Escala horizontal imediata:</strong> subir 2 a 4 réplicas da API atrás do Nginx/Load Balancer.</li>
+            <li>Sessões, Rate Limit, bloqueios WAF, desafios anti-bot e filas já partilhados em <strong>Redis</strong>.</li>
+            <li>Separar os <strong>Workers BullMQ</strong> em containers dedicados para picos de SMS/Email/Pagamentos.</li>
+          </ul>
+        </div>
+
+        <div class="card phase-card indigo-border">
+          <div class="phase-tag">Fase 3 · Escala Nacional / Multi-Região</div>
+          <div class="phase-scale">100.000+ utilizadores</div>
+          <ul class="clean">
+            <li><strong>Read Replicas</strong> no PostgreSQL para relatórios, pesquisas e dashboards financeiros.</li>
+            <li>Activar <strong>Prometheus + Grafana</strong> self-hosted (templates já prontos em <code>docker/observability/</code>) + OTel Collector.</li>
+            <li>Adicionar <strong>Cloudflare</strong> à frente do Nginx para absorção global de DDoS volumétrico L3/L4.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 10: PRÓXIMOS PASSOS ==================== -->
+    <section class="slide" data-title="Próximos Passos & Go-Live" data-notes="Fechar a reunião com acções objectivas e claras para o lançamento em produção. Abrir espaço para perguntas da equipa.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow"><span class="dot"></span> 09 · Plano de Acção</div>
+          <h2>Próximos Passos Imediatos para o Go-Live</h2>
+        </div>
+        <span class="pill green">Pronto para Produção</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card highlight">
+          <h3>Checklist Final de Produção (VPS / Coolify)</h3>
+          <ul class="clean">
+            <li><strong>Credenciais externas finais no Coolify:</strong> inserir chaves de produção da <strong>GpayGo</strong> (<code>GPAY_API_KEY</code>, <code>GPAY_WEBHOOK_SECRET_KEY</code>) e <strong>Brevo</strong> (<code>BREVO_API_KEY</code> + remetente verificado).</li>
+            <li><strong>Configurar Webhook na GpayGo:</strong> apontar para <code>https://&lt;dominio-api&gt;/api/v1/payments/webhooks/gpay</code> com o cabeçalho <code>webhook-secret-key</code>.</li>
+            <li><strong>Teste de fumo real (100 AOA):</strong> validar ponta a ponta o Método 1 (carregamento do cartão + pagamento de serviço) e o Método 2 (referência gerada pelo prestador).</li>
+            <li><strong>Agendar rotina de backups:</strong> activar cron diário de <code>scripts/dr/backup-postgres.sh</code> e validação periódica.</li>
+          </ul>
+        </div>
+
+        <div class="card green-border" style="display:flex; flex-direction:column; justify-content:space-between;">
+          <div>
+            <h3>Conclusão Executiva</h3>
+            <p style="font-size:15px; color:#cbd5e1; line-height:1.6; margin-top:8px;">
+              O backend da <strong>Autonomous</strong> atinge um nível de maturidade técnica de referência: <strong>modular, seguro em profundidade, financeiramente auditável e pronto para escalar horizontalmente</strong> assim que a base de clientes e prestadores crescer.
+            </p>
+          </div>
+          <div style="margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div>
+              <div style="font-weight:700; color:#f8fafc;">Obrigado · Perguntas &amp; Discussão</div>
+              <div style="font-size:12.5px; color:var(--muted);">Documento completo: <code>docs/RELATORIO_INFRAESTRUTURA_BACKEND_REUNIAO.md</code></div>
+            </div>
+            <span class="pill">Autonomous Backend · 2026</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- Barra de progresso & Controlos -->
+  <div class="progress-bar" id="progressBar"></div>
+  <div class="controls">
+    <div class="brand-foot">
+      <strong>AUTONOMOUS API</strong>
+      <span>·</span>
+      <span id="slideTitleFoot">Capa &amp; Resumo Executivo</span>
+    </div>
+    <div class="btn-group">
+      <button class="nav-btn" id="btnPrev" title="Slide anterior (←)">← Anterior</button>
+      <span class="counter" id="counter">01 / 10</span>
+      <button class="nav-btn" id="btnNext" title="Próximo slide (→ / Espaço)">Próximo →</button>
+      <button class="nav-btn" id="btnNotes" title="Notas do apresentador (N)">Notas (N)</button>
+      <button class="nav-btn" id="btnOverview" title="Todos os slides (G)">Índice (G)</button>
+      <button class="nav-btn" id="btnFullscreen" title="Ecrã cheio (F)">Ecrã Cheio (F)</button>
+    </div>
+  </div>
+
+  <!-- Painel Notas do Apresentador -->
+  <div class="notes-panel" id="notesPanel">
+    <h4>Notas do Apresentador (Tecla N para ocultar)</h4>
+    <p id="notesText"></p>
+  </div>
+
+  <!-- Modal Índice de Slides -->
+  <div class="overview" id="overview">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <h2>Índice da Apresentação</h2>
+      <button class="nav-btn" id="btnCloseOverview">Fechar (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overviewGrid"></div>
+  </div>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    const counter = document.getElementById('counter');
+    const progressBar = document.getElementById('progressBar');
+    const slideTitleFoot = document.getElementById('slideTitleFoot');
+    const notesPanel = document.getElementById('notesPanel');
+    const notesText = document.getElementById('notesText');
+    const overview = document.getElementById('overview');
+    const overviewGrid = document.getElementById('overviewGrid');
+
+    let current = 0;
+
+    function renderOverview() {
+      overviewGrid.innerHTML = slides
+        .map((s, idx) => {
+          const num = String(idx + 1).padStart(2, '0');
+          const title = s.dataset.title || `Slide ${num}`;
+          return `
+            <div class="overview-item ${idx === current ? 'current' : ''}" data-idx="${idx}">
+              <div style="font-family:var(--mono);font-size:12px;color:#38bdf8;margin-bottom:6px;">SLIDE ${num}</div>
+              <div style="font-weight:700;font-size:15px;color:#f8fafc;">${title}</div>
+            </div>
+          `;
+        })
+        .join('');
+
+      overviewGrid.querySelectorAll('.overview-item').forEach((el) => {
+        el.addEventListener('click', () => {
+          goTo(Number(el.dataset.idx));
+          overview.classList.remove('open');
+        });
+      });
+    }
+
+    function goTo(index) {
+      current = Math.max(0, Math.min(slides.length - 1, index));
+      slides.forEach((s, idx) => s.classList.toggle('active', idx === current));
+      const num = String(current + 1).padStart(2, '0');
+      const total = String(slides.length).padStart(2, '0');
+      counter.textContent = `${num} / ${total}`;
+      progressBar.style.width = `${((current + 1) / slides.length) * 100}%`;
+      slideTitleFoot.textContent = slides[current].dataset.title || '';
+      notesText.textContent = slides[current].dataset.notes || 'Sem notas para este slide.';
+      window.location.hash = `slide-${current + 1}`;
+      if (overview.classList.contains('open')) renderOverview();
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+
+    document.getElementById('btnPrev').addEventListener('click', () => goTo(current - 1));
+    document.getElementById('btnNext').addEventListener('click', () => goTo(current + 1));
+    document.getElementById('btnNotes').addEventListener('click', () => notesPanel.classList.toggle('open'));
+    document.getElementById('btnFullscreen').addEventListener('click', toggleFullscreen);
+    document.getElementById('btnOverview').addEventListener('click', () => {
+      renderOverview();
+      overview.classList.toggle('open');
+    });
+    document.getElementById('btnCloseOverview').addEventListener('click', () => overview.classList.remove('open'));
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
+        e.preventDefault();
+        goTo(current + 1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        goTo(current - 1);
+      } else if (e.key === 'Home') {
+        goTo(0);
+      } else if (e.key === 'End') {
+        goTo(slides.length - 1);
+      } else if (e.key.toLowerCase() === 'f') {
+        toggleFullscreen();
+      } else if (e.key.toLowerCase() === 'n') {
+        notesPanel.classList.toggle('open');
+      } else if (e.key.toLowerCase() === 'g') {
+        renderOverview();
+        overview.classList.toggle('open');
+      } else if (e.key === 'Escape') {
+        overview.classList.remove('open');
+        notesPanel.classList.remove('open');
+      }
+    });
+
+    // Suporte a swipe em tablets/telemóveis
+    let touchStartX = 0;
+    document.addEventListener('touchstart', (e) => { touchStartX = e.changedTouches[0].screenX; }, { passive: true });
+    document.addEventListener('touchend', (e) => {
+      const diff = e.changedTouches[0].screenX - touchStartX;
+      if (Math.abs(diff) > 50) goTo(current + (diff < 0 ? 1 : -1));
+    }, { passive: true });
+
+    const hashMatch = /^#slide-(\d+)$/.exec(window.location.hash);
+    goTo(hashMatch ? Number(hashMatch[1]) - 1 : 0);
+  </script>
+</body>
+</html>

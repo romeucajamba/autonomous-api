@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { envSchema, validateEnv } from './env.config.js';
+import { getEnvFilePaths, validateEnv } from './env.config.js';
 
 describe('Environment Configuration (Zod Schema)', () => {
   const validMockConfig = {
@@ -134,5 +134,11 @@ describe('Environment Configuration (Zod Schema)', () => {
       }),
     ).toThrow('API_ACCESS_TOKEN');
   });
-});
 
+  it('deve ler exclusivamente o ficheiro .env em qualquer ambiente (sem carregar .env.development/.env.production/.env.staging)', () => {
+    expect(getEnvFilePaths('development')).toEqual(['.env']);
+    expect(getEnvFilePaths('staging')).toEqual(['.env']);
+    expect(getEnvFilePaths('production')).toEqual(['.env']);
+    expect(getEnvFilePaths('test')).toEqual(['.env']);
+  });
+});

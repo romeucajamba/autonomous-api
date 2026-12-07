@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
 import { env } from './env.config.js';
 import { enrichOpenApiDocument } from './swagger-enrichment.js';
 
@@ -47,7 +48,7 @@ export const SWAGGER_TAGS: ReadonlyArray<{ name: string; description: string }> 
   {
     name: 'Pagamentos, Cupões & Faturação',
     description:
-      'Pagamentos exclusivos por referência GpayGo (envie apenas amount e payment_method="reference"), geração de transaction_id único (AUT0N0M0S...), webhook de confirmação com crédito automático na carteira digital do prestador, cupões promocionais e faturação automática',
+      'Dois métodos oficiais de pagamento via GpayGo (1: carregamento de cartão virtual >= 100 AOA + pagamento por saldo digital; 2: referência GpayGo gerada pelo prestador), webhook unificado (original_amount + transaction_id + referenceNumber), cupões promocionais e faturação automática',
   },
   {
     name: 'Carteira Digital (Wallet)',
@@ -138,9 +139,10 @@ export function buildSwaggerConfig() {
         '### Controlo de Acessos (RBAC)',
         '- Perfis de utilizador: `CLIENT`, `PROVIDER`, `SUPPORT`, `FINANCIAL`, `ADMIN`, `SUPER_ADMIN`.',
         '',
-        '### Especificação OpenAPI',
-        `- JSON: \`/${env.SWAGGER_PATH}-json\``,
-        `- YAML: \`/${env.SWAGGER_PATH}-yaml\``,
+        '### Especificação OpenAPI & Exportação para Postman',
+        `- **Download JSON (importar no Postman)**: [Descarregar autonomous-api-openapi.json](/${env.SWAGGER_PATH}/export.json)`,
+        `- **URL JSON (Postman → Import → Link)**: \`/${env.SWAGGER_PATH}-json\` ou \`/${env.SWAGGER_PATH}/openapi.json\``,
+        `- **YAML**: \`/${env.SWAGGER_PATH}-yaml\``,
       ].join('\n'),
     )
     .setVersion('1.0.0')
@@ -189,9 +191,35 @@ export function setupSwagger(app: INestApplication): void {
   // Garante que o Swagger UI envia o Bearer Token / API-Access-Token em TODAS as rotas (incluindo públicas)
   document.security = [{ 'JWT-auth': [] }, { 'API-Access-Token': [] }];
 
-  SwaggerModule.setup(swaggerPath, app, document, {
-    jsonDocumentUrl: `${swaggerPath}-json`,
-    yamlDocumentUrl: `${swaggerPath}-yaml`,
+  const cleanPath = swaggerPath.replace(/^\/+|\/+$/g, '');
+  const httpAdapter = app.getHttpAdapter();
+  const expressApp = httpAdapter?.getInstance?.();
+
+  if (expressApp && typeof expressApp.get === 'function') {
+    const serializedJson = JSON.stringify(document, null, 2);
+
+    // Rota de download directo (.json) pronto para importar no Postman (Import -> Files)
+    expressApp.get(`/${cleanPath}/export.json`, (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="autonomous-api-openapi.json"',
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(serializedJson);
+    });
+
+    // Alias amigável JSON inline (Postman -> Import -> Link)
+    expressApp.get(`/${cleanPath}/openapi.json`, (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(serializedJson);
+    });
+  }
+
+  SwaggerModule.setup(cleanPath, app, document, {
+    jsonDocumentUrl: `${cleanPath}-json`,
+    yamlDocumentUrl: `${cleanPath}-yaml`,
     swaggerOptions: {
       persistAuthorization: true,
       filter: true,

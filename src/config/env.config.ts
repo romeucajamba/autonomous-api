@@ -4,17 +4,12 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 
 /**
- * Estratégia Multi-Ambiente (dev, test, staging, production):
- * Carrega os ficheiros .env por ordem de precedência sem sobrescrever variáveis
- * já injectadas pelo sistema operativo / Docker / Coolify.
+ * Ficheiro único de ambiente: lê exclusivamente `.env` (sem carregar `.env.development`,
+ * `.env.production`, `.env.staging` ou `.env.local`), preservando variáveis já injectadas
+ * pelo sistema operativo / Docker / Coolify (`override: false`).
  */
-export function getEnvFilePaths(nodeEnv = process.env.NODE_ENV || 'development'): string[] {
-  return [
-    `.env.${nodeEnv}.local`,
-    `.env.${nodeEnv}`,
-    '.env.local',
-    '.env',
-  ];
+export function getEnvFilePaths(_nodeEnv?: string): string[] {
+  return ['.env'];
 }
 
 function loadSecretFiles(): void {
